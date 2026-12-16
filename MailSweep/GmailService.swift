@@ -37,7 +37,12 @@ struct GmailService: MailService {
                 "Message belongs to a different account; nothing was moved.")
         }
         try await OAuthSession.withValidToken(provider: .google, accountID: account.id) { token in
-            _ = try await post("\(base)/messages/\(message.id)/trash", token: token)
+            do {
+                _ = try await post("\(base)/messages/\(message.id)/trash", token: token)
+            } catch MailSweepError.httpStatus(404) {
+                // Already gone (deleted in another client): the goal
+                // state is reached, not a failure.
+            }
         }
     }
 
@@ -77,6 +82,7 @@ struct GmailService: MailService {
         let chunkSize = 10
         var index = 0
         while index < ids.count {
+            try Task.checkCancellation()
             let chunk = Array(ids[index..<min(index + chunkSize, ids.count)])
             let fetched = try await withThrowingTaskGroup(of: MessageHeader?.self) { group in
                 for id in chunk {
@@ -177,13 +183,26 @@ struct GmailService: MailService {
                   bodyText.contains("quotaExceeded")))
             if rateLimited {
                 if attempt <= 3 {
-                    let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
-                        .flatMap { Double($0) }
-                    let delay = retryAfter ?? Double(attempt * attempt)
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    // Retry-After is server-controlled input: a
+                    // negative, NaN, infinite or huge value must never
+                    // reach UInt64(delay * 1e9) (crash) or hang the
+                    // clean. Valid values clamp to 1...30 seconds;
+                    // anything beyond the cap fails fast as a rate
+                    // limit instead of sleeping.
+                    var delay = Double(attempt * attempt)
+                    if let raw = http.value(forHTTPHeaderField: "Retry-After"),
+                       let parsed = Double(raw), parsed.isFinite {
+                        if parsed > 30 {
+                            throw MailSweepError.rateLimited(
+                                "Gmail rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                        }
+                        delay = min(max(parsed, 1), 30)
+                    }
+                    try await Task.sleep(
+                        nanoseconds: UInt64(delay * 1_000_000_000))
                     continue
                 }
-                throw MailSweepError.network(
+                throw MailSweepError.rateLimited(
                     "Gmail rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
             }
             if http.statusCode == 403 {
@@ -203,21 +222,103 @@ struct GmailService: MailService {
 
 /// Shared RFC 5322 header helpers.
 enum HeaderParsing {
-    /// Splits "Display Name <user@example.com>" into name and email.
+    /// Splits a From header into name and email. Handles angle form
+    /// ("Display Name <user@example.com>"), bare addresses, and
+    /// comment form ("alerts@td.com (TD Bank)"), where the comment is
+    /// the display name. Comment text must never leak into the email:
+    /// "td.com (td bank)" as a domain bypassed the allowlist.
     static func parseFrom(_ raw: String) -> (name: String, email: String) {
         let decoded = decodeMIME(raw).trimmingCharacters(in: .whitespaces)
-        if let open = decoded.lastIndex(of: "<"), let close = decoded.lastIndex(of: ">"),
-           open < close {
+        if let open = decoded.lastIndex(of: "<"),
+           let close = decoded[open...].firstIndex(of: ">") {
             let email = String(decoded[decoded.index(after: open)..<close])
                 .trimmingCharacters(in: .whitespaces)
             var name = String(decoded[..<open]).trimmingCharacters(in: .whitespaces)
-            name = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            name = stripComments(name)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            if name.isEmpty { name = commentText(decoded) ?? "" }
             return (name, email)
         }
-        if decoded.contains("@") {
-            return ("", decoded.trimmingCharacters(in: CharacterSet(charactersIn: "<>\"' ")))
+        // Comment form or bare address: remove (comments) first, then
+        // take the first token that looks like an address.
+        let comment = commentText(decoded)
+        let withoutComments = stripComments(decoded)
+        for token in withoutComments.split(whereSeparator: { $0.isWhitespace }) {
+            let cleaned = token.trimmingCharacters(
+                in: CharacterSet(charactersIn: "<>\"' ,;"))
+            if cleaned.contains("@") {
+                return (comment ?? "", cleaned)
+            }
+        }
+        if withoutComments.contains("@") {
+            return (comment ?? "",
+                    withoutComments.trimmingCharacters(
+                        in: CharacterSet(charactersIn: "<>\"' ")))
         }
         return (decoded, "")
+    }
+
+    /// Removes RFC 5322 parenthesized comments (nested, backslash
+    /// escapes honored), replacing each with a space.
+    private static func stripComments(_ text: String) -> String {
+        var result = ""
+        var depth = 0
+        var escaped = false
+        for char in text {
+            if escaped {
+                if depth == 0 { result.append(char) }
+                escaped = false
+                continue
+            }
+            if char == "\\" {
+                escaped = true
+                if depth == 0 { result.append(char) }
+                continue
+            }
+            if char == "(" {
+                depth += 1
+                if depth == 1 { result.append(" ") }
+                continue
+            }
+            if char == ")" {
+                if depth > 0 { depth -= 1 }
+                continue
+            }
+            if depth == 0 { result.append(char) }
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The first parenthesized comment's text, if any.
+    private static func commentText(_ text: String) -> String? {
+        guard let open = text.firstIndex(of: "(") else { return nil }
+        var depth = 0
+        var escaped = false
+        var content = ""
+        for char in text[open...] {
+            if escaped {
+                if depth >= 1 { content.append(char) }
+                escaped = false
+                continue
+            }
+            if char == "\\" { escaped = true; continue }
+            if char == "(" {
+                depth += 1
+                if depth > 1 { content.append(char) }
+                continue
+            }
+            if char == ")" {
+                depth -= 1
+                if depth == 0 {
+                    let trimmed = content.trimmingCharacters(in: .whitespaces)
+                    return trimmed.isEmpty ? nil : trimmed
+                }
+                content.append(char)
+                continue
+            }
+            if depth >= 1 { content.append(char) }
+        }
+        return nil
     }
 
     /// Decodes RFC 2047 encoded-words (=?UTF-8?B?...?= / =?UTF-8?Q?...?=).

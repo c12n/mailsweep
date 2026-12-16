@@ -329,6 +329,92 @@ enum RulesSelfTest {
              subject: "Payment failed", expectTrash: false),
         Case(name: "Billing", email: "billing@company.pro",
              subject: "Payment failed", expectTrash: false),
+        // Round 3 review (Gemini): edit-distance dictionary words on
+        // registrable labels and subdomains, regional brand domains,
+        // strong+generic OTP mail, transactional locals, CamelCase
+        // surnames. None may be trashed.
+        Case(name: "Oracle Cloud", email: "no-reply@cloud.oracle.com",
+             subject: "Your cloud account is ready", expectTrash: false),
+        Case(name: "Greenhouse", email: "no-reply@apply.greenhouse.io",
+             subject: "Application received", expectTrash: false),
+        Case(name: "Switch", email: "hello@switch.com",
+             subject: "Re: Your order", expectTrash: false),
+        Case(name: "Patron", email: "news@patron.com",
+             subject: "New tequila release", expectTrash: false),
+        Case(name: "Interact", email: "hello@interact.com",
+             subject: "Re: Meeting notes", expectTrash: false),
+        Case(name: "Horton", email: "news@horton.com",
+             subject: "Re: Your service visit", expectTrash: false),
+        Case(name: "Morton", email: "news@morton.com",
+             subject: "Salt coupons inside", expectTrash: false),
+        Case(name: "Starling Bank", email: "hello@starling.com",
+             subject: "Your statement is ready", expectTrash: false),
+        Case(name: "CIBC", email: "alerts@cibc.ca",
+             subject: "Purchase alert: card used", expectTrash: false),
+        Case(name: "Scotiabank", email: "alerts@scotiabank.ca",
+             subject: "Account alert", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal.co.uk",
+             subject: "You sent a payment", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal.me",
+             subject: "Payment received", expectTrash: false),
+        Case(name: "Amazon.de", email: "dispatch@amazon.de",
+             subject: "Your order has been dispatched", expectTrash: false),
+        Case(name: "Amazon.fr", email: "dispatch@amazon.fr",
+             subject: "Votre commande est expediee", expectTrash: false),
+        Case(name: "eBay", email: "ebay@ebay.co.uk",
+             subject: "You have won the auction", expectTrash: false),
+        Case(name: "Google", email: "no-reply@google.ca",
+             subject: "Security alert", expectTrash: false),
+        Case(name: "Apple News", email: "news@apple.news",
+             subject: "Top stories today", expectTrash: false),
+        Case(name: "Microsoft", email: "account@microsoft.ca",
+             subject: "Your subscription receipt", expectTrash: false),
+        Case(name: "RBC", email: "alerts@rbcroyalbank.com",
+             subject: "Account alert", expectTrash: false),
+        Case(name: "Microsoft", email: "no-reply@microsoftonline.com",
+             subject: "Your verification code is 123456", expectTrash: false),
+        Case(name: "TD Insurance", email: "service@tdinsurance.com",
+             subject: "Your policy documents", expectTrash: false),
+        Case(name: "Air Canada", email: "confirm@aircanada.ca",
+             subject: "Your booking confirmation", expectTrash: false),
+        Case(name: "Some Bank", email: "alerts@somebank.example.com",
+             subject: "Account locked: your verification code is 123456",
+             expectTrash: false),
+        Case(name: "Some Bank", email: "alerts@somebank.example.com",
+             subject: "Password verification: verify your account",
+             expectTrash: false),
+        Case(name: "TD Bank", email: "quiet-river-42@icloud.com",
+             subject: "Account locked: your verification code is 123456",
+             expectTrash: false),
+        Case(name: "Support", email: "ticket.123456@helpdesk.example.com",
+             subject: "Re: Your ticket", expectTrash: false),
+        Case(name: "Support", email: "case.0012345@helpdesk.example.com",
+             subject: "Re: Your case", expectTrash: false),
+        Case(name: "Store", email: "reply.98765@store.example.com",
+             subject: "Re: Your order", expectTrash: false),
+        Case(name: "Store", email: "order.123456@store.example.com",
+             subject: "Re: Order update", expectTrash: false),
+        Case(name: "J Schmidt", email: "JSchmidt@company.example.com",
+             subject: "Re: Project update", expectTrash: false),
+        Case(name: "M Schwartz", email: "MSchwartz@company.example.com",
+             subject: "Re: Lunch tomorrow", expectTrash: false),
+        Case(name: "Schmidt LLC", email: "hello@schmidtllc.com",
+             subject: "Re: Your invoice", expectTrash: false),
+        Case(name: "Shop", email: "orders@shop.example.co.uk",
+             subject: "Re: Your order", expectTrash: false),
+        // Clear scams must still trash after round 3 hardening.
+        Case(name: "PayPal", email: "service@paypa1.com",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "Apple Support", email: "support@app1e.com",
+             subject: "Your account is locked", expectTrash: true),
+        Case(name: "Amazon", email: "dispatch@amaz0n.com",
+             subject: "Payment failed", expectTrash: true),
+        Case(name: "Microsoft", email: "account@microsofy.com",
+             subject: "Account suspended", expectTrash: true),
+        Case(name: "Spinrise VIP", email: "vip@lemonriver.xyz",
+             subject: "ACCESS INACTIVE: claim your free spins", expectTrash: true),
+        Case(name: "Billing", email: "xyz.32.125901@somehost.example.com",
+             subject: "Re: Your invoice", expectTrash: true),
     ]
 
     /// Returns failure descriptions; empty means all passed.
@@ -395,6 +481,17 @@ enum RulesSelfTest {
             + mark + "Junk" + mark
         if IMAPConnection.parseListLine(listLine)?.name != "Junk" {
             failures.append("LIST literal folder name not parsed")
+        }
+        // Comment-style From: the comment is the name, never part of
+        // the email/domain (allowlist bypass).
+        let commentFrom = HeaderParsing.parseFrom("alerts@td.com (TD Bank)")
+        if commentFrom.email != "alerts@td.com" || commentFrom.name != "TD Bank" {
+            failures.append("Comment From misparsed: \(commentFrom)")
+        }
+        let angleComment = HeaderParsing.parseFrom(
+            "TD Bank <alerts@td.com> (alerts)")
+        if angleComment.email != "alerts@td.com" {
+            failures.append("Angle+comment From misparsed: \(angleComment)")
         }
         // quoted() must strip CR/LF (command injection).
         if IMAPConnection.quoted("Junk\r\nA99 EXPUNGE").contains("\n") {

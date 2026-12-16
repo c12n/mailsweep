@@ -94,15 +94,21 @@ actor IMAPConnection {
         }
     }
 
-    func disconnect() {
-        // Best effort teardown; safe to call any time.
+    /// Serialized teardown: waits its turn on the wire queue so it can
+    /// never cancel a connection mid-command from another task.
+    /// Callers already inside a serialized block use disconnectLocked.
+    func disconnect() async {
+        await acquireQueue()
+        disconnectLocked()
+        releaseQueue()
+    }
+
+    private func disconnectLocked() {
         connection?.cancel()
         connection = nil
         buffer = Data()
         capabilities = []
     }
-
-    private func disconnectLocked() { disconnect() }
 
     private func connectLocked() async throws {
         let tls = NWProtocolTLS.Options()
@@ -170,17 +176,23 @@ actor IMAPConnection {
         }
     }
 
+    /// Capabilities are read only from a [CAPABILITY ...] response
+    /// code or an untagged "* CAPABILITY ..." line. Scanning the whole
+    /// line would let greeting text or a subject inject fake
+    /// capabilities such as MOVE.
     private func absorbCapabilities(from line: String) {
         let upper = line.uppercased()
-        guard upper.contains("CAPABILITY") else { return }
-        let cleaned = upper
-            .replacingOccurrences(of: "[", with: " ")
-            .replacingOccurrences(of: "]", with: " ")
-        for token in cleaned.split(separator: " ") {
-            let value = String(token)
-            if value != "*" && value != "OK" && value != "CAPABILITY" {
-                capabilities.insert(value)
-            }
+        let tokenText: String
+        if let open = upper.range(of: "[CAPABILITY"),
+           let close = upper.range(of: "]", range: open.upperBound..<upper.endIndex) {
+            tokenText = String(upper[open.upperBound..<close.lowerBound])
+        } else if upper.hasPrefix("* CAPABILITY") {
+            tokenText = String(upper.dropFirst("* CAPABILITY".count))
+        } else {
+            return
+        }
+        for token in tokenText.split(separator: " ") {
+            capabilities.insert(String(token))
         }
     }
 
@@ -270,6 +282,10 @@ actor IMAPConnection {
     private func searchUIDsLocked(sinceDays: Int) async throws -> [Int] {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        // IMAP dates are Gregorian. A device set to Buddhist, Hijri
+        // or Japanese calendar would otherwise send a wrong year in
+        // SINCE and silently scan the wrong window.
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.dateFormat = "dd-MMM-yyyy"
         let since = formatter.string(
             from: Date().addingTimeInterval(-Double(sinceDays) * 86400))
@@ -288,6 +304,7 @@ actor IMAPConnection {
         let chunkSize = 50
         var index = 0
         while index < uids.count {
+            try Task.checkCancellation()
             let chunk = Array(uids[index..<min(index + chunkSize, uids.count)])
             let set = chunk.map(String.init).joined(separator: ",")
             let lines = try await commandLocked(
@@ -339,6 +356,7 @@ actor IMAPConnection {
 
         var lines: [String] = []
         while true {
+            try Task.checkCancellation()
             let line = try await readLogicalLine()
             if line.hasPrefix("\(tag) ") {
                 let rest = String(line.dropFirst(tag.count + 1))
@@ -384,7 +402,10 @@ actor IMAPConnection {
         guard let conn = connection else {
             throw MailSweepError.network("Not connected.")
         }
-        let chunk: Data = try await withCheckedThrowingContinuation { continuation in
+        // Cancellation tears the socket down so an in-flight receive
+        // cannot hang past the caller's cancellation.
+        let chunk: Data = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
             let gate = ResumeGate()
             let timeout = DispatchWorkItem {
                 conn.cancel()
@@ -409,6 +430,9 @@ actor IMAPConnection {
                     gate.resume(continuation, returning: Data())
                 }
             }
+            }
+        } onCancel: {
+            conn.cancel()
         }
         buffer.append(chunk)
     }
@@ -489,10 +513,14 @@ actor IMAPConnection {
     private static func hasMalformedLiteralMarker(_ line: String) -> Bool {
         guard line.hasSuffix("}"), let open = line.lastIndex(of: "{") else { return false }
         let inside = line[line.index(after: open)..<line.index(before: line.endIndex)]
-        // Only treat it as a literal marker attempt when the content is
-        // short and number-like; subjects ending in braces are text.
-        return inside.count <= 12 &&
-            inside.allSatisfy { $0.isNumber || $0 == "+" || $0 == "-" }
+        // Empty braces are ordinary text (a subject ending in {}),
+        // never a disconnect. Any non-empty number-like content that
+        // trailingLiteralCount rejected (13+ digits, over the size
+        // cap, negative) is a literal we cannot honor: treating it as
+        // text would desync the stream, so it is malformed at any
+        // length.
+        guard !inside.isEmpty else { return false }
+        return inside.allSatisfy { $0.isNumber || $0 == "+" || $0 == "-" }
     }
 
     /// Removes sentinel characters from literal (header) text so it can
@@ -667,6 +695,7 @@ actor IMAPConnection {
         for format in formats {
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
             formatter.dateFormat = format
             if let date = formatter.date(from: cleaned) { return date }
         }

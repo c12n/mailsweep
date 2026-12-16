@@ -58,7 +58,11 @@ struct RulesEngine {
         "telus.com", "bell.ca", "rogers.com",
         "zoom.us", "walmart.com", "walmart.ca", "pcloud.com",
         "myshopify.com", "shopify.com", "skyscanner.com",
-        "gymshark.com", "chrysler.com"
+        "gymshark.com", "chrysler.com",
+        "cibc.ca", "scotiabank.ca", "paypal.co.uk", "paypal.me",
+        "amazon.de", "amazon.fr", "ebay.co.uk", "google.ca",
+        "apple.news", "microsoft.ca", "rbcroyalbank.com",
+        "microsoftonline.com", "tdinsurance.com", "aircanada.ca"
     ]
 
     /// Personal/free-mail domains. Mail from these is protected: a keyword
@@ -95,35 +99,40 @@ struct RulesEngine {
         ("sobeys", ["sobeys.com", "sobeys.ca"]),
         ("caa", ["caa.ca"]),
         ("sun life", ["sunlife.ca", "sunlife.com"]),
-        ("amazon", ["amazon.ca", "amazon.com", "amazon.co.uk", "amazonaws.com"]),
-        ("apple", ["apple.com", "apple.ca", "icloud.com", "me.com", "mac.com"]),
+        ("amazon", ["amazon.ca", "amazon.com", "amazon.co.uk", "amazonaws.com",
+                    "amazon.de", "amazon.fr"]),
+        ("apple", ["apple.com", "apple.ca", "icloud.com", "me.com", "mac.com",
+                   "apple.news"]),
         ("icloud", ["apple.com", "icloud.com", "me.com", "mac.com"]),
-        ("google", ["google.com", "gmail.com", "googlemail.com",
+        ("google", ["google.com", "gmail.com", "googlemail.com", "google.ca",
                     "googlegroups.com", "googleusercontent.com", "youtube.com"]),
-        ("microsoft", ["microsoft.com", "outlook.com", "live.com", "hotmail.com"]),
-        ("outlook", ["microsoft.com", "outlook.com", "live.com", "hotmail.com"]),
-        ("paypal", ["paypal.com", "paypal.ca", "paypalobjects.com"]),
+        ("microsoft", ["microsoft.com", "microsoft.ca", "microsoftonline.com",
+                       "outlook.com", "live.com", "hotmail.com"]),
+        ("outlook", ["microsoft.com", "microsoft.ca", "microsoftonline.com",
+                     "outlook.com", "live.com", "hotmail.com"]),
+        ("paypal", ["paypal.com", "paypal.ca", "paypalobjects.com",
+                    "paypal.co.uk", "paypal.me"]),
         ("netflix", ["netflix.com"]),
         ("mcafee", ["mcafee.com"]),
         ("norton", ["norton.com", "nortonrosefulbright.com"]),
-        ("td bank", ["td.com", "tdbank.com"]),
-        ("cibc", ["cibc.com"]),
-        ("scotiabank", ["scotiabank.com"]),
-        ("rbc", ["rbc.com"]),
+        ("td bank", ["td.com", "tdbank.com", "tdinsurance.com"]),
+        ("cibc", ["cibc.com", "cibc.ca"]),
+        ("scotiabank", ["scotiabank.com", "scotiabank.ca"]),
+        ("rbc", ["rbc.com", "rbcroyalbank.com"]),
         ("bmo", ["bmo.com"]),
         ("canada post", ["canadapost.ca", "canadapost-postescanada.ca"]),
         ("cra", ["cra-arc.gc.ca", "canada.ca"]),
         ("canada revenue agency", ["cra-arc.gc.ca", "canada.ca"]),
         ("revenue agency", ["cra-arc.gc.ca", "canada.ca"]),
         ("interac", ["interac.ca"]),
-        ("aeroplan", ["aeroplan.com", "aircanada.com"]),
-        ("air canada", ["aircanada.com"]),
+        ("aeroplan", ["aeroplan.com", "aircanada.com", "aircanada.ca"]),
+        ("air canada", ["aircanada.com", "aircanada.ca"]),
         ("linkedin", ["linkedin.com"]),
         ("patreon", ["patreon.com"]),
         ("workday", ["workday.com", "myworkday.com"]),
         ("american express", ["americanexpress.com"]),
         ("amex", ["americanexpress.com"]),
-        ("ebay", ["ebay.ca", "ebay.com", "thebay.com", "thunderbay.ca"]),
+        ("ebay", ["ebay.ca", "ebay.com", "ebay.co.uk", "thebay.com", "thunderbay.ca"]),
         ("koho", ["koho.ca"]),
         ("pc financial", ["pcfinancial.ca"]),
         ("kraken", ["kraken.com", "seattlekraken.com", "gitkraken.com"]),
@@ -141,7 +150,11 @@ struct RulesEngine {
         "googlemail.com", "paypal.ca", "amazon.co.uk", "sobeys.ca",
         "googleusercontent.com", "amazonaws.com", "paypalobjects.com",
         "myshopify.com", "skyscanner.com", "gymshark.com",
-        "chrysler.com", "zoom.us"
+        "chrysler.com", "zoom.us", "cibc.ca", "scotiabank.ca",
+        "paypal.co.uk", "paypal.me", "amazon.de", "amazon.fr",
+        "ebay.co.uk", "google.ca", "apple.news", "microsoft.ca",
+        "rbcroyalbank.com", "microsoftonline.com", "tdinsurance.com",
+        "aircanada.ca"
     ]
 
     func classify(_ message: MessageHeader) -> Verdict {
@@ -204,10 +217,14 @@ struct RulesEngine {
         // people have addresses like account.123456@gmail.com.
         let randomSignal = randomLocal && !isPersonal && !isHideMyEmail
         let suspiciousSender = throwaway || randomSignal || gibberishDomain || lookalike
-        // Strong fabricated-sender signal: random local part or a
-        // look-alike domain. Used for fake "Re:" and chess/school mail,
-        // where a TLD (throwaway or country) alone proves nothing.
-        let strongSenderSignal = randomSignal || lookalike
+        // Strong fabricated-sender signal: a highly random local part
+        // (xyz.32.125901, mixed-case gibberish) or a look-alike domain.
+        // Ordinary random-looking locals (ticket.123456, JSchmidt) are
+        // transactional/name-like and never enough on their own. Used
+        // for fake "Re:" and chess/school mail, where a TLD alone
+        // proves nothing.
+        let strongSenderSignal = lookalike ||
+            (Self.looksHighlyRandom(local) && !isPersonal && !isHideMyEmail)
 
         if chessTournament {
             if strongSenderSignal {
@@ -260,8 +277,15 @@ struct RulesEngine {
             }
             let strongHits = hits.filter { $0.strong }
             if let strong = strongHits.first {
-                let otherCategory = hits.contains { $0.category != strong.category }
-                if otherCategory || impersonation != nil {
+                // Two distinct STRONG categories, or strong plus brand
+                // impersonation. Strong plus a generic phrase is not
+                // enough: real unlock/OTP mail reads "Account locked:
+                // your verification code" and "Password verification:
+                // verify your account", including via Hide My Email.
+                let otherStrongCategory = strongHits.contains {
+                    $0.category != strong.category
+                }
+                if otherStrongCategory || impersonation != nil {
                     return .trash(category: strong.category,
                                   reason: strong.reason + " with impersonation or threat phrasing")
                 }
@@ -400,64 +424,157 @@ struct RulesEngine {
         return rest.count <= 2 && rest.allSatisfy { suffixes.contains($0) }
     }
 
+    /// Transactional local-part prefixes. ticket.123456, case.0012345,
+    /// reply.98765 and order.123456 are helpdesk/order systems, not
+    /// fabricated senders.
+    private static let transactionalPrefixes: Set<String> = [
+        "ticket", "case", "reply", "order", "invoice", "receipt",
+        "shipment", "tracking", "support", "billing", "account",
+        "customer", "service", "notification", "notifications",
+        "alert", "alerts", "noreply", "no-reply", "donotreply",
+        "booking", "reservation", "confirmation", "reference", "ref"
+    ]
+
     /// Random-string local parts like "xyz.32.125901" or "lPVKfYLf".
-    /// Takes the local part in its original case.
+    /// Takes the local part in its original case. Transactional
+    /// prefixes with a number and name-like CamelCase (JSchmidt,
+    /// MSchwartz: initials plus a capitalized surname) are not random.
     static func looksRandom(_ local: String) -> Bool {
+        if looksHighlyRandom(local) { return true }
         let value = local.lowercased()
-        // digits.digits pattern, e.g. xyz.32.125901 or user.123456
-        if value.range(of: #"\d+\.\d{4,}"#, options: .regularExpression) != nil { return true }
-        if value.range(of: #"\.\d{5,}$"#, options: .regularExpression) != nil { return true }
+        // word.123456: only random when the word part is short or
+        // vowel-poor gibberish (xyz.125901), never for real words
+        // (ticket.123456, billing.123456).
+        if let match = value.range(of: #"^([a-z]+)[._-]\d{5,}$"#,
+                                   options: .regularExpression) {
+            let word = String(value[match].prefix { $0.isLetter })
+            if transactionalPrefixes.contains(word) { return false }
+            let vowels = word.filter { "aeiouy".contains($0) }.count
+            if word.count <= 4 || vowels == 0 { return true }
+            return false
+        }
         let letters = value.filter { $0.isLetter }
         if letters.count >= 8 {
             let vowels = letters.filter { "aeiouy".contains($0) }.count
             if vowels == 0 { return true }
             if Double(vowels) / Double(letters.count) < 0.12 && letters.count >= 10 { return true }
         }
-        // Mixed-case gibberish in the original, e.g. lPVKfYLf. Ordinary
-        // CamelCase names (JohnSmith) carry vowels and pass.
+        return false
+    }
+
+    /// Highly fabricated local parts: digit-group patterns
+    /// (xyz.32.125901) or mixed-case gibberish with many case
+    /// transitions (lPVKfYLf). Name-like CamelCase has at most two
+    /// transitions (JSchmidt, MSchwartz, JohnSmith) and never counts.
+    static func looksHighlyRandom(_ local: String) -> Bool {
+        let value = local.lowercased()
+        if value.range(of: #"\d+\.\d{4,}"#, options: .regularExpression) != nil {
+            // case.0012345 style single transactional group is handled
+            // in looksRandom; two numeric groups is the scam pattern,
+            // unless a transactional word leads (ticket.12.3456).
+            let lead = value.prefix { $0.isLetter }
+            if !transactionalPrefixes.contains(String(lead)) { return true }
+            return false
+        }
+        let letters = value.filter { $0.isLetter }
         let hasUpper = local.contains { $0.isUppercase }
         let hasLower = local.contains { $0.isLowercase }
         if hasUpper && hasLower && letters.count >= 7 {
+            var transitions = 0
+            var previousUpper: Bool?
+            for char in local where char.isLetter {
+                let upper = char.isUppercase
+                if let previous = previousUpper, previous != upper {
+                    transitions += 1
+                }
+                previousUpper = upper
+            }
             let vowels = letters.filter { "aeiouy".contains($0) }.count
-            if vowels <= 1 { return true }
+            if transitions >= 3 && vowels <= 1 { return true }
         }
         return false
     }
 
-    /// Gibberish registrable label, e.g. bkxncrshz.us. "y" counts as a
-    /// vowel: myshopify, skyscanner, gymshark and chrysler are real
-    /// words. Ordinary words (zenithdesk, mintpigeon, lemonriver) pass;
-    /// those are caught by their throwaway TLD plus a keyword/brand hit.
-    static func looksGibberishDomain(_ domain: String) -> Bool {
-        if knownLegitBrandDomains.contains(domain) { return false }
+    /// Multi-part public suffixes, so the registrable label of
+    /// mail.example.co.uk is "example", not "co".
+    private static let publicSuffixes: Set<String> = [
+        "co.uk", "org.uk", "me.uk", "com.au", "net.au", "org.au",
+        "co.nz", "com.br", "co.jp", "gc.ca", "com.mx", "co.in",
+        "com.sg", "com.hk", "co.za", "com.ar", "com.co"
+    ]
+
+    /// The registrable label of a domain: "example" in
+    /// mail.example.co.uk, "oracle" in cloud.oracle.com.
+    static func registrableLabel(_ domain: String) -> String? {
         let labels = domain.split(separator: ".").map(String.init)
-        guard labels.count >= 2 else { return false }
-        let label = labels[labels.count - 2]
+        guard labels.count >= 2 else { return nil }
+        if labels.count >= 3,
+           publicSuffixes.contains(labels.suffix(2).joined(separator: ".")) {
+            return labels[labels.count - 3]
+        }
+        return labels[labels.count - 2]
+    }
+
+    /// Gibberish registrable label, e.g. bkxncrshz.us. "y" counts as a
+    /// vowel. A 9-11 letter label with one vowel (schmidtllc.com, a
+    /// surname plus LLC) is a real business pattern, not gibberish:
+    /// the low-vowel-ratio test only applies at 12+ letters, while a
+    /// zero-vowel label of 8+ letters still counts.
+    static func looksGibberishDomain(_ domain: String) -> Bool {
+        if isKnownLegitBrandDomain(domain) { return false }
+        guard let label = registrableLabel(domain) else { return false }
         let letters = label.filter { $0.isLetter }
         guard letters.count >= 8 else { return false }
         let vowels = letters.filter { "aeiouy".contains($0) }.count
         if vowels == 0 { return true }
-        return Double(vowels) / Double(letters.count) < 0.12
+        return letters.count >= 12 &&
+            Double(vowels) / Double(letters.count) < 0.12
     }
 
-    /// Look-alike domain: a whole label or hyphen segment equals the
-    /// brand ("apple-verify-login.com", "paypal.secure-login.net"), or
-    /// a label is edit-distance 1 from the brand ("paypa1.com" style
-    /// typosquats with a swapped letter). Substring containment never
-    /// counts, so thebay.com (ebay), applebees.com (apple),
-    /// interactivebrokers.ca (interac), nortonrosefulbright.com
-    /// (norton), seattlekraken.com (kraken) and googlegroups.com
-    /// (google) are all safe.
+    /// Suffix-aware known-legit check: mail.cibc.ca is as legitimate
+    /// as cibc.ca.
+    static func isKnownLegitBrandDomain(_ domain: String) -> Bool {
+        knownLegitBrandDomains.contains {
+            domain == $0 || domain.hasSuffix("." + $0)
+        }
+    }
+
+    /// Ordinary English words and surnames that sit at edit distance 1
+    /// from a brand (cloud/icloud, apply/apple, switch/twitch,
+    /// patron/patreon, interact/interac, horton|morton/norton,
+    /// starling/starlink). Edit-distance matching never flags these.
+    private static let dictionaryWords: Set<String> = [
+        "cloud", "apply", "switch", "patron", "interact", "horton",
+        "morton", "starling", "apples", "ample", "maple", "googley",
+        "goggle", "netflicks", "mcafee", "nortons", "kraken",
+        "wealthy", "twitchy", "stitch", "ditch", "pitch", "witch",
+        "patrons", "matron", "amazonian", "ebony", "koho",
+        "scotia", "royal", "canada", "sobey", "aeroplane"
+    ]
+
+    /// Look-alike domain. Two tests:
+    /// - Exact brand as a whole label or hyphen segment anywhere
+    ///   ("apple-verify-login.com", "paypal.secure-login.net").
+    /// - Edit distance 1, but ONLY on the registrable label, never on
+    ///   subdomains (cloud.oracle.com and apply.greenhouse.io are
+    ///   real), never for dictionary words, and only for typosquat
+    ///   style edits: digit/homoglyph substitution (paypa1, amaz0n),
+    ///   adjacent transposition (appel, payapl), or a substitution /
+    ///   insertion / deletion producing a non-word.
+    /// Substring containment never counts: thebay.com, applebees.com,
+    /// interactivebrokers.ca and seattlekraken.com are safe.
     static func isLookalikeDomain(_ domain: String) -> Bool {
-        if knownLegitBrandDomains.contains(domain) { return false }
+        if isKnownLegitBrandDomain(domain) { return false }
         let labels = domain.split(separator: ".").map(String.init)
         guard labels.count >= 2 else { return false }
-        // Registrable label plus any subdomain labels, split on hyphens.
         var segments: [String] = []
         for label in labels.dropLast() {
             segments.append(label)
             segments.append(contentsOf: label.split(separator: "-").map(String.init))
         }
+        let registrable = registrableLabel(domain) ?? ""
+        let registrableSegments = [registrable] +
+            registrable.split(separator: "-").map(String.init)
         for brand in brands {
             let brandSquashed = brand.name.filter { $0.isLetter || $0.isNumber }
             guard brandSquashed.count >= 4 else { continue }
@@ -468,14 +585,39 @@ struct RulesEngine {
             for segment in segments {
                 let clean = segment.filter { $0.isLetter || $0.isNumber }
                 if clean == brandSquashed { return true }
-                if clean.count >= 5,
-                   abs(clean.count - brandSquashed.count) <= 1,
-                   editDistance(clean, brandSquashed) == 1 {
-                    return true
-                }
+            }
+            for segment in registrableSegments {
+                let clean = segment.filter { $0.isLetter || $0.isNumber }
+                guard clean.count >= 5,
+                      abs(clean.count - brandSquashed.count) <= 1,
+                      !dictionaryWords.contains(clean),
+                      editDistance(clean, brandSquashed) == 1
+                else { continue }
+                if isTyposquatEdit(clean, brandSquashed) { return true }
             }
         }
         return false
+    }
+
+    /// True for typosquat-style single edits: a digit standing in for
+    /// a letter, an adjacent transposition, or any single edit whose
+    /// result is not a dictionary word (checked by the caller).
+    private static func isTyposquatEdit(_ candidate: String,
+                                       _ brand: String) -> Bool {
+        if candidate.contains(where: { $0.isNumber }) { return true }
+        let a = Array(candidate), b = Array(brand)
+        if a.count == b.count {
+            let diffs = (0..<a.count).filter { a[$0] != b[$0] }
+            if diffs.count == 2 {
+                // Adjacent transposition, e.g. appel / payapl.
+                let i = diffs[0], j = diffs[1]
+                return j == i + 1 && a[i] == b[j] && a[j] == b[i]
+            }
+            // Single substitution producing a non-word: microsofy.
+            return diffs.count == 1
+        }
+        // Insertion/deletion producing a non-word: iclouds, paypa.
+        return true
     }
 
     private static func editDistance(_ a: String, _ b: String) -> Int {

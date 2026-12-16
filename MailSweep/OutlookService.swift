@@ -39,6 +39,7 @@ struct OutlookService: MailService {
                 "&$filter=receivedDateTime%20ge%20\(since)"
             var count = 0
             while let current = url, count < maxPerFolder {
+                try Task.checkCancellation()
                 let data = try await get(current, token: token)
                 struct Page: Decodable {
                     struct Item: Decodable {
@@ -89,9 +90,13 @@ struct OutlookService: MailService {
             pathAllowed.insert(charactersIn: "-._~")
             let encodedID = message.id.addingPercentEncoding(
                 withAllowedCharacters: pathAllowed) ?? message.id
-            _ = try await postJSON("\(base)/me/messages/\(encodedID)/move",
-                                   token: token,
-                                   body: ["destinationId": "deleteditems"])
+            do {
+                _ = try await postJSON("\(base)/me/messages/\(encodedID)/move",
+                                       token: token,
+                                       body: ["destinationId": "deleteditems"])
+            } catch MailSweepError.httpStatus(404) {
+                // Already gone: goal state reached, not a failure.
+            }
         }
     }
 
@@ -113,21 +118,49 @@ struct OutlookService: MailService {
     }
 
     private func perform(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw MailSweepError.network("No response from Microsoft Graph.")
+        // 429: honor Retry-After with the same validation as Gmail
+        // (finite, clamped 1...30s, beyond cap fails fast), retry a
+        // few times instead of aborting or hammering Graph.
+        var attempt = 0
+        while true {
+            attempt += 1
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw MailSweepError.network("No response from Microsoft Graph.")
+            }
+            if http.statusCode == 401 {
+                throw MailSweepError.unauthorized
+            }
+            if http.statusCode == 404 {
+                throw MailSweepError.httpStatus(404)
+            }
+            if http.statusCode == 429 {
+                if attempt <= 3 {
+                    var delay = Double(attempt * attempt)
+                    if let raw = http.value(forHTTPHeaderField: "Retry-After"),
+                       let parsed = Double(raw), parsed.isFinite {
+                        if parsed > 30 {
+                            throw MailSweepError.rateLimited(
+                                "Outlook rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                        }
+                        delay = min(max(parsed, 1), 30)
+                    }
+                    try await Task.sleep(
+                        nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw MailSweepError.rateLimited(
+                    "Outlook rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+            }
+            if http.statusCode == 403 {
+                throw MailSweepError.authFailed(
+                    "Microsoft refused access. Mail permission may not have been granted during sign-in. Remove the account and sign in again, leaving the mail permission ticked.")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                let text = String(data: data, encoding: .utf8) ?? ""
+                throw MailSweepError.network("Outlook error \(http.statusCode). \(text.prefix(160))")
+            }
+            return data
         }
-        if http.statusCode == 401 {
-            throw MailSweepError.unauthorized
-        }
-        if http.statusCode == 403 {
-            throw MailSweepError.authFailed(
-                "Microsoft refused access. Mail permission may not have been granted during sign-in. Remove the account and sign in again, leaving the mail permission ticked.")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw MailSweepError.network("Outlook error \(http.statusCode). \(text.prefix(160))")
-        }
-        return data
     }
 }

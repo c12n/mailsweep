@@ -124,6 +124,9 @@ enum MailSweepError: LocalizedError {
     /// Raw HTTP status the caller handles itself (for example a Gmail
     /// message deleted between list and fetch returns 404).
     case httpStatus(Int)
+    /// Provider rate limit (HTTP 429 / quota). Cleaning stops for
+    /// that account instead of hammering the API.
+    case rateLimited(String)
 
     var errorDescription: String? {
         switch self {
@@ -134,6 +137,7 @@ enum MailSweepError: LocalizedError {
         case .unauthorized: return "Sign-in expired. Please sign in again."
         case .reauthRequired(let text): return text
         case .httpStatus(let code): return "HTTP \(code)"
+        case .rateLimited(let text): return text
         }
     }
 }

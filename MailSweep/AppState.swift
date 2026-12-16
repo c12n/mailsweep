@@ -28,11 +28,11 @@ final class AppState: ObservableObject {
             // One-time merge of new safety defaults on upgrade, so an
             // allowlist saved by an older version gains newly protected
             // domains. User removals after this merge stick.
-            if defaults.bool(forKey: "allowlistMerged102") {
+            if defaults.bool(forKey: "allowlistMerged103") {
                 allowlist = saved
             } else {
                 allowlist = Array(Set(saved).union(RulesEngine.defaultAllowlist)).sorted()
-                defaults.set(true, forKey: "allowlistMerged102")
+                defaults.set(true, forKey: "allowlistMerged103")
             }
         }
         loadAccounts()
@@ -66,31 +66,55 @@ final class AppState: ObservableObject {
         let oauthProvider: OAuthProvider = provider == .gmail ? .google : .microsoft
         let tokens = try await oauthSession.signIn(provider: oauthProvider)
 
-        let email: String
-        let displayName: String
-        if provider == .gmail {
-            email = try await GmailService().profileEmail(accessToken: tokens.accessToken)
-            displayName = email
-        } else {
-            let profile = try await OutlookService().profileEmail(accessToken: tokens.accessToken)
-            email = profile.email
-            displayName = profile.name
-        }
-
-        if accounts.contains(where: {
-            $0.provider == provider && $0.email.lowercased() == email.lowercased()
-        }) {
-            throw MailSweepError.message("\(email) is already linked.")
-        }
-
-        let account = MailAccount(provider: provider, authMethod: .oauth,
-                                  email: email, displayName: displayName)
+        // Save tokens BEFORE the profile fetch, under the new
+        // account's id, so a transient profile failure cannot discard
+        // a completed sign-in. The profile fetch itself retries once.
+        var account = MailAccount(provider: provider, authMethod: .oauth,
+                                  email: "", displayName: "")
         guard tokens.save(accountID: account.id) else {
             throw MailSweepError.authFailed(
                 "Could not save the sign-in to Keychain. Unlock your iPhone and try again.")
         }
+        do {
+            let email: String
+            let displayName: String
+            if provider == .gmail {
+                email = try await Self.retryOnce {
+                    try await GmailService().profileEmail(accessToken: tokens.accessToken)
+                }
+                displayName = email
+            } else {
+                let profile = try await Self.retryOnce {
+                    try await OutlookService().profileEmail(accessToken: tokens.accessToken)
+                }
+                email = profile.email
+                displayName = profile.name
+            }
+            if accounts.contains(where: {
+                $0.provider == provider && $0.email.lowercased() == email.lowercased()
+            }) {
+                OAuthTokens.delete(accountID: account.id)
+                throw MailSweepError.message("\(email) is already linked.")
+            }
+            account.email = email
+            account.displayName = displayName
+        } catch {
+            OAuthTokens.delete(accountID: account.id)
+            throw error
+        }
         accounts.append(account)
         saveAccounts()
+    }
+
+    /// One retry for transient profile-fetch failures right after a
+    /// successful sign-in.
+    private static func retryOnce<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            return try await operation()
+        }
     }
 
     /// Alternative flow: email + app password over IMAP (Gmail and iCloud).
@@ -177,18 +201,44 @@ final class AppState: ObservableObject {
             do {
                 let headers = try await service.fetchHeaders(account: account, scanDays: scanDays)
                 result.scanned = headers.count
+                // Trash failures are surfaced by kind, and the account
+                // stops instead of hammering: sign-in problems and
+                // rate limits will fail every remaining message the
+                // same way, and repeated network failures mean the
+                // connection is gone.
                 var trashFailures = 0
+                var consecutiveNetworkFailures = 0
+                var stopReason: String?
                 for header in headers {
+                    if stopReason != nil { break }
                     switch engine.classify(header) {
                     case .trash(let category, _):
                         cleaningStatus = "Trashing scam mail in \(account.displayName)..."
                         do {
                             try await service.trash(account: account, message: header)
+                            consecutiveNetworkFailures = 0
                             result.trashed.append(ResultItem(
                                 sender: header.senderDisplay,
                                 subject: header.subject,
                                 category: category,
                                 folder: header.folder))
+                        } catch let error as MailSweepError {
+                            trashFailures += 1
+                            switch error {
+                            case .unauthorized, .reauthRequired, .authFailed:
+                                stopReason = "Sign-in needs attention: " +
+                                    (error.errorDescription ?? "please sign in again.")
+                            case .rateLimited:
+                                stopReason = error.errorDescription
+                            case .network:
+                                consecutiveNetworkFailures += 1
+                                if consecutiveNetworkFailures >= 3 {
+                                    stopReason = "Connection problems: " +
+                                        (error.errorDescription ?? "network error.")
+                                }
+                            default:
+                                break
+                            }
                         } catch {
                             trashFailures += 1
                         }
@@ -202,7 +252,10 @@ final class AppState: ObservableObject {
                         break
                     }
                 }
-                if trashFailures > 0 {
+                if let stopReason = stopReason {
+                    result.error = stopReason +
+                        " Stopped this account; \(trashFailures) message(s) could not be moved to trash."
+                } else if trashFailures > 0 {
                     result.error = "\(trashFailures) message(s) could not be moved to trash."
                 }
                 if let index = accounts.firstIndex(where: { $0.id == account.id }) {
