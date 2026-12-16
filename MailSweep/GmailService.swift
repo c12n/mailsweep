@@ -12,20 +12,23 @@ struct GmailService: MailService {
     }
 
     func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
-        let token = try await OAuthSession.validAccessToken(provider: .google, accountID: account.id)
-        var all: [MessageHeader] = []
-        for (query, folder) in [("in:inbox", "Inbox"), ("in:spam", "Spam")] {
-            let ids = try await listMessageIDs(token: token, query: "\(query) newer_than:\(scanDays)d")
-            let headers = try await fetchMetadata(token: token, ids: ids,
-                                                  accountID: account.id, folder: folder)
-            all.append(contentsOf: headers)
+        // On 401 mid-scan: refresh once and retry the scan once.
+        try await OAuthSession.withValidToken(provider: .google, accountID: account.id) { token in
+            var all: [MessageHeader] = []
+            for (query, folder) in [("in:inbox", "Inbox"), ("in:spam", "Spam")] {
+                let ids = try await listMessageIDs(token: token, query: "\(query) newer_than:\(scanDays)d")
+                let headers = try await fetchMetadata(token: token, ids: ids,
+                                                      accountID: account.id, folder: folder)
+                all.append(contentsOf: headers)
+            }
+            return all
         }
-        return all
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws {
-        let token = try await OAuthSession.validAccessToken(provider: .google, accountID: account.id)
-        _ = try await post("\(base)/messages/\(message.id)/trash", token: token)
+        try await OAuthSession.withValidToken(provider: .google, accountID: account.id) { token in
+            _ = try await post("\(base)/messages/\(message.id)/trash", token: token)
+        }
     }
 
     // MARK: - Internals
@@ -136,8 +139,12 @@ struct GmailService: MailService {
         guard let http = response as? HTTPURLResponse else {
             throw MailSweepError.network("No response from Gmail.")
         }
-        if http.statusCode == 401 || http.statusCode == 403 {
-            throw MailSweepError.authFailed("Gmail sign-in expired or was revoked. Sign in again.")
+        if http.statusCode == 401 {
+            throw MailSweepError.unauthorized
+        }
+        if http.statusCode == 403 {
+            throw MailSweepError.authFailed(
+                "Gmail refused access. Mail permission may not have been granted during sign-in. Remove the account and sign in again, leaving the mail permission ticked.")
         }
         guard (200..<300).contains(http.statusCode) else {
             let text = String(data: data, encoding: .utf8) ?? ""
@@ -167,37 +174,42 @@ enum HeaderParsing {
     }
 
     /// Decodes RFC 2047 encoded-words (=?UTF-8?B?...?= / =?UTF-8?Q?...?=).
+    /// A real encoded-word pattern is matched, rather than searching for
+    /// the next "?=", which broke on subjects starting with an emoji or
+    /// containing "?=" inside the payload and left them encoded.
     static func decodeMIME(_ raw: String) -> String {
         guard raw.contains("=?") else { return raw }
+        let pattern = #"=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?="#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return raw }
+        let nsRaw = raw as NSString
+        let matches = regex.matches(
+            in: raw, range: NSRange(location: 0, length: nsRaw.length))
+        guard !matches.isEmpty else { return raw }
+
         var result = ""
-        var rest = Substring(raw)
-        while let start = rest.range(of: "=?") {
-            result += rest[..<start.lowerBound]
-            let afterStart = rest[start.upperBound...]
-            guard let end = afterStart.range(of: "?=") else {
-                result += rest[start.lowerBound...]
-                rest = ""
-                break
+        var cursor = 0
+        for match in matches {
+            // Text between encoded words: whitespace separating two
+            // encoded words is not significant and is dropped.
+            var between = nsRaw.substring(
+                with: NSRange(location: cursor,
+                              length: match.range.location - cursor))
+            if cursor > 0 && between.trimmingCharacters(in: .whitespaces).isEmpty {
+                between = ""
             }
-            let word = afterStart[..<end.lowerBound]
-            let parts = word.split(separator: "?", maxSplits: 2, omittingEmptySubsequences: false)
-            if parts.count == 3 {
-                let charset = String(parts[0]).lowercased()
-                let encoding = String(parts[1]).lowercased()
-                let payload = String(parts[2])
-                if let decoded = decodeWord(payload: payload, encoding: encoding, charset: charset) {
-                    result += decoded
-                } else {
-                    result += "=?" + word + "?="
-                }
+            result += between
+            let charset = nsRaw.substring(with: match.range(at: 1)).lowercased()
+            let encoding = nsRaw.substring(with: match.range(at: 2)).lowercased()
+            let payload = nsRaw.substring(with: match.range(at: 3))
+            if let decoded = decodeWord(payload: payload, encoding: encoding,
+                                        charset: charset) {
+                result += decoded
             } else {
-                result += "=?" + word + "?="
+                result += nsRaw.substring(with: match.range)
             }
-            rest = afterStart[end.upperBound...]
-            // A space between two encoded words is not significant.
-            if rest.hasPrefix(" =?") { rest = rest.dropFirst() }
+            cursor = match.range.location + match.range.length
         }
-        result += rest
+        result += nsRaw.substring(from: cursor)
         return result
     }
 

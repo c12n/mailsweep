@@ -61,6 +61,10 @@ struct MessageHeader: Identifiable, Hashable {
     var fromEmail: String
     var subject: String
     var date: Date?
+    /// IMAP only: UIDVALIDITY of the folder at scan time. Trash re-checks
+    /// it after SELECT and aborts if it changed, because UIDs are only
+    /// meaningful within one UIDVALIDITY generation.
+    var uidValidity: Int? = nil
 
     var senderDisplay: String {
         if fromName.isEmpty { return fromEmail }
@@ -112,6 +116,11 @@ enum MailSweepError: LocalizedError {
     case notConfigured(String)
     case authFailed(String)
     case network(String)
+    /// HTTP 401 from a mail API: refresh the token once and retry.
+    case unauthorized
+    /// Refresh token rejected (invalid_grant). The user must sign in
+    /// again; the message explains why in plain language.
+    case reauthRequired(String)
 
     var errorDescription: String? {
         switch self {
@@ -119,6 +128,8 @@ enum MailSweepError: LocalizedError {
         case .notConfigured(let text): return text
         case .authFailed(let text): return text
         case .network(let text): return text
+        case .unauthorized: return "Sign-in expired. Please sign in again."
+        case .reauthRequired(let text): return text
         }
     }
 }

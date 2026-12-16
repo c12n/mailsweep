@@ -21,7 +21,14 @@ struct OutlookService: MailService {
     }
 
     func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
-        let token = try await OAuthSession.validAccessToken(provider: .microsoft, accountID: account.id)
+        // On 401 mid-scan: refresh once and retry the scan once.
+        try await OAuthSession.withValidToken(provider: .microsoft, accountID: account.id) { token in
+            try await fetchHeaders(token: token, account: account, scanDays: scanDays)
+        }
+    }
+
+    private func fetchHeaders(token: String, account: MailAccount,
+                              scanDays: Int) async throws -> [MessageHeader] {
         let since = ISO8601DateFormatter().string(
             from: Date().addingTimeInterval(-Double(scanDays) * 86400))
         var all: [MessageHeader] = []
@@ -71,12 +78,13 @@ struct OutlookService: MailService {
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws {
-        let token = try await OAuthSession.validAccessToken(provider: .microsoft, accountID: account.id)
-        let encodedID = message.id.addingPercentEncoding(
-            withAllowedCharacters: .urlPathAllowed) ?? message.id
-        _ = try await postJSON("\(base)/me/messages/\(encodedID)/move",
-                               token: token,
-                               body: ["destinationId": "deleteditems"])
+        try await OAuthSession.withValidToken(provider: .microsoft, accountID: account.id) { token in
+            let encodedID = message.id.addingPercentEncoding(
+                withAllowedCharacters: .urlPathAllowed) ?? message.id
+            _ = try await postJSON("\(base)/me/messages/\(encodedID)/move",
+                                   token: token,
+                                   body: ["destinationId": "deleteditems"])
+        }
     }
 
     private func get(_ urlString: String, token: String) async throws -> Data {
@@ -101,8 +109,12 @@ struct OutlookService: MailService {
         guard let http = response as? HTTPURLResponse else {
             throw MailSweepError.network("No response from Microsoft Graph.")
         }
-        if http.statusCode == 401 || http.statusCode == 403 {
-            throw MailSweepError.authFailed("Microsoft sign-in expired or was revoked. Sign in again.")
+        if http.statusCode == 401 {
+            throw MailSweepError.unauthorized
+        }
+        if http.statusCode == 403 {
+            throw MailSweepError.authFailed(
+                "Microsoft refused access. Mail permission may not have been granted during sign-in. Remove the account and sign in again, leaving the mail permission ticked.")
         }
         guard (200..<300).contains(http.statusCode) else {
             let text = String(data: data, encoding: .utf8) ?? ""

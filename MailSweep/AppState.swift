@@ -34,6 +34,17 @@ final class AppState: ObservableObject {
         if arguments.contains("-demo") || arguments.contains("-demoClean") {
             enableDemoMode()
         }
+        if arguments.contains("-selfTest") {
+            let failures = RulesSelfTest.run()
+            let report = failures.isEmpty
+                ? "SELFTEST PASS: \(RulesSelfTest.cases.count) cases"
+                : "SELFTEST FAIL:\n" + failures.joined(separator: "\n")
+            print(report)
+            let docs = FileManager.default.urls(
+                for: .documentDirectory, in: .userDomainMask)[0]
+            try? report.write(to: docs.appendingPathComponent("selftest.txt"),
+                              atomically: true, encoding: .utf8)
+        }
     }
 
     var demoModeOn: Bool { accounts.contains { $0.isDemo } }

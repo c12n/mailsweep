@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.0</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
+  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.1</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
 </p>
 
-`v1.0.0` · First release: Gmail, Outlook and iCloud Mail in one tap, on-device scam rules, results and activity log, and a built-in Demo Mode.
+`v1.0.1` · Safety hardening after an external code review: IMAP trash can never permanently delete mail, scam rules now need two independent signals before trashing (legitimate bank, CRA and payment notices are protected), sign-in buttons open the one-time setup guide instead of doing nothing, and token refresh is shared and self-healing.
 
 ---
 
@@ -38,7 +38,7 @@
 
 **Sideload**
 
-1. Download `MailSweep-1.0.0.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
+1. Download `MailSweep-1.0.1.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
 2. Install it with Feather, AltStore, SideStore, Sideloadly, or your preferred sideloading tool.
 3. Updates are new IPAs from the same releases page; installing one over the old keeps your accounts and settings.
 

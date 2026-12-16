@@ -1,9 +1,24 @@
-import Foundation
+@preconcurrency import Foundation
 import Network
 
 /// Minimal IMAP4rev1 client over TLS: LOGIN, LIST, SELECT, UID SEARCH,
-/// UID FETCH headers, UID MOVE (fallback STORE \Deleted + EXPUNGE).
-/// Used for iCloud Mail and for Gmail with an app password.
+/// UID FETCH headers, and trash via UID MOVE.
+///
+/// Trash safety (the critical fix in 1.0.1): a bare EXPUNGE permanently
+/// deletes EVERY \Deleted-flagged message in the folder, including ones
+/// other clients flagged. This client never sends it.
+/// - If the server advertises MOVE, UID MOVE is used and any failure is
+///   reported. There is no fallback.
+/// - Otherwise the message is copied to Trash and flagged \Deleted, and
+///   only then, if the server advertises UIDPLUS, removed with
+///   UID EXPUNGE <uid> scoped to exactly those UIDs. Without UIDPLUS it
+///   stops after COPY + flag: the copy is safely in Trash and the
+///   original is flagged deleted for the next client that expunges.
+///
+/// Concurrency: actor methods are reentrant at suspension points, so all
+/// wire operations additionally run through an explicit serial queue.
+/// SELECT + SEARCH/FETCH and SELECT + MOVE are single atomic steps, so
+/// overlapping calls can never act on the wrong folder.
 actor IMAPConnection {
     private let host: String
     private let port: UInt16
@@ -12,12 +27,76 @@ actor IMAPConnection {
     private var tagCounter = 0
     private(set) var capabilities: Set<String> = []
 
+    // Serial queue state (see type comment).
+    private var queueBusy = false
+    private var queueWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private static let connectTimeout: TimeInterval = 20
+    private static let readTimeout: TimeInterval = 30
+
     init(host: String, port: UInt16 = 993) {
         self.host = host
         self.port = port
     }
 
-    func connect() async throws {
+    // MARK: - Serialization
+
+    private func acquireQueue() async {
+        if !queueBusy {
+            queueBusy = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            queueWaiters.append(continuation)
+        }
+        // Ownership transferred from releaseQueue; queueBusy stays true.
+    }
+
+    private func releaseQueue() {
+        if queueWaiters.isEmpty {
+            queueBusy = false
+        } else {
+            queueWaiters.removeFirst().resume()
+        }
+    }
+
+    private func serialized<T>(_ operation: () async throws -> T) async throws -> T {
+        await acquireQueue()
+        do {
+            let result = try await operation()
+            releaseQueue()
+            return result
+        } catch {
+            releaseQueue()
+            throw error
+        }
+    }
+
+    // MARK: - Connection
+
+    func connectAndLogin(user: String, password: String) async throws {
+        try await serialized {
+            try await self.connectLocked()
+            do {
+                try await self.loginLocked(user: user, password: password)
+            } catch {
+                self.disconnectLocked()
+                throw error
+            }
+        }
+    }
+
+    func disconnect() {
+        // Best effort teardown; safe to call any time.
+        connection?.cancel()
+        connection = nil
+        buffer = Data()
+        capabilities = []
+    }
+
+    private func disconnectLocked() { disconnect() }
+
+    private func connectLocked() async throws {
         let tls = NWProtocolTLS.Options()
         let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
@@ -26,28 +105,31 @@ actor IMAPConnection {
         let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
         connection = conn
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            var resumed = false
-            let lock = NSLock()
-            func resumeOnce(_ result: Result<Void, Error>) {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !resumed else { return }
-                resumed = true
-                switch result {
-                case .success: continuation.resume()
-                case .failure(let error): continuation.resume(throwing: error)
-                }
+        // NWConnection can sit in .waiting forever when offline, so the
+        // connect attempt is bounded by a timeout.
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, Error>) in
+            let gate = ResumeGate()
+            let timeout = DispatchWorkItem {
+                conn.cancel()
+                gate.resume(continuation, throwing: MailSweepError.network(
+                    "Could not connect to \(self.host). Check your internet connection and try again."))
             }
+            DispatchQueue.global().asyncAfter(
+                deadline: .now() + Self.connectTimeout, execute: timeout)
             conn.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    resumeOnce(.success(()))
+                    timeout.cancel()
+                    gate.resume(continuation)
                 case .failed(let error):
-                    resumeOnce(.failure(MailSweepError.network(
-                        "Could not connect to \(self.host): \(error.localizedDescription)")))
+                    timeout.cancel()
+                    gate.resume(continuation, throwing: MailSweepError.network(
+                        "Could not connect to \(self.host): \(error.localizedDescription)"))
                 case .cancelled:
-                    resumeOnce(.failure(MailSweepError.network("Connection cancelled.")))
+                    timeout.cancel()
+                    gate.resume(continuation, throwing:
+                        MailSweepError.network("Connection cancelled."))
                 default:
                     break
                 }
@@ -55,54 +137,42 @@ actor IMAPConnection {
             conn.start(queue: DispatchQueue(label: "com.c12n.mailsweep.imap"))
         }
 
-        // Server greeting
-        _ = try await readLine()
+        // Server greeting; may carry capabilities.
+        let greeting = try await readLine()
+        absorbCapabilities(from: greeting)
     }
 
-    func disconnect() {
-        connection?.cancel()
-        connection = nil
-        buffer = Data()
-    }
-
-    /// Sends a tagged command and returns untagged response lines
-    /// (literals inlined). Throws on NO/BAD.
-    @discardableResult
-    func command(_ text: String) async throws -> [String] {
-        guard connection != nil else { throw MailSweepError.network("Not connected.") }
-        tagCounter += 1
-        let tag = "A\(tagCounter)"
-        try await send("\(tag) \(text)\r\n")
-
-        var lines: [String] = []
-        while true {
-            let line = try await readLogicalLine()
-            if line.hasPrefix("\(tag) ") {
-                let rest = String(line.dropFirst(tag.count + 1))
-                if rest.hasPrefix("OK") {
-                    return lines
-                }
-                throw MailSweepError.message("IMAP error: \(rest)")
-            }
-            lines.append(line)
-        }
-    }
-
-    func login(user: String, password: String) async throws {
+    private func loginLocked(user: String, password: String) async throws {
         do {
-            _ = try await command("LOGIN \(Self.quoted(user)) \(Self.quoted(password))")
+            let lines = try await commandLocked(
+                "LOGIN \(Self.quoted(user)) \(Self.quoted(password))")
+            for line in lines { absorbCapabilities(from: line) }
         } catch {
             throw MailSweepError.authFailed(
                 "Sign-in failed. Check the email address and app password. " +
                 "App passwords are generated in your account security settings, " +
                 "they are not your normal account password.")
         }
-        if let lines = try? await command("CAPABILITY") {
-            for line in lines where line.uppercased().contains("CAPABILITY") {
-                capabilities = Set(line.uppercased().split(separator: " ").map(String.init))
+        if let lines = try? await commandLocked("CAPABILITY") {
+            for line in lines { absorbCapabilities(from: line) }
+        }
+    }
+
+    private func absorbCapabilities(from line: String) {
+        let upper = line.uppercased()
+        guard upper.contains("CAPABILITY") else { return }
+        let cleaned = upper
+            .replacingOccurrences(of: "[", with: " ")
+            .replacingOccurrences(of: "]", with: " ")
+        for token in cleaned.split(separator: " ") {
+            let value = String(token)
+            if value != "*" && value != "OK" && value != "CAPABILITY" {
+                capabilities.insert(value)
             }
         }
     }
+
+    // MARK: - Atomic operations
 
     struct FolderInfo {
         var name: String
@@ -110,39 +180,18 @@ actor IMAPConnection {
     }
 
     func listFolders() async throws -> [FolderInfo] {
-        let lines = try await command("LIST \"\" \"*\"")
+        try await serialized { try await self.listFoldersLocked() }
+    }
+
+    private func listFoldersLocked() async throws -> [FolderInfo] {
+        let lines = try await commandLocked("LIST \"\" \"*\"")
         var folders: [FolderInfo] = []
         for line in lines where line.uppercased().hasPrefix("* LIST") {
-            // * LIST (\HasNoChildren \Junk) "/" "Junk"
-            var flags: [String] = []
-            if let open = line.firstIndex(of: "("), let close = line.firstIndex(of: ")"),
-               open < close {
-                flags = line[line.index(after: open)..<close]
-                    .split(separator: " ").map { String($0) }
-            }
-            if let name = Self.lastQuotedString(in: line) {
-                folders.append(FolderInfo(name: name, flags: flags))
+            if let folder = Self.parseListLine(line) {
+                folders.append(folder)
             }
         }
         return folders
-    }
-
-    func select(folder: String) async throws {
-        _ = try await command("SELECT \(Self.quoted(folder))")
-    }
-
-    func searchUIDs(sinceDays: Int) async throws -> [Int] {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "dd-MMM-yyyy"
-        let since = formatter.string(from: Date().addingTimeInterval(-Double(sinceDays) * 86400))
-        let lines = try await command("UID SEARCH SINCE \(since)")
-        var uids: [Int] = []
-        for line in lines where line.uppercased().hasPrefix("* SEARCH") {
-            let parts = line.split(separator: " ").dropFirst(2)
-            uids.append(contentsOf: parts.compactMap { Int($0) })
-        }
-        return uids
     }
 
     struct FetchedHeader {
@@ -152,7 +201,76 @@ actor IMAPConnection {
         var date: Date?
     }
 
-    func fetchHeaders(uids: [Int]) async throws -> [FetchedHeader] {
+    struct ScanResult {
+        var uidValidity: Int?
+        var headers: [FetchedHeader]
+    }
+
+    /// SELECT + UID SEARCH + UID FETCH headers as one atomic step.
+    func scanFolder(_ folder: String, sinceDays: Int) async throws -> ScanResult {
+        try await serialized {
+            let validity = try await self.selectLocked(folder: folder)
+            let uids = try await self.searchUIDsLocked(sinceDays: sinceDays)
+            let capped = Array(uids.suffix(500))
+            let headers = try await self.fetchHeadersLocked(uids: capped)
+            return ScanResult(uidValidity: validity, headers: headers)
+        }
+    }
+
+    /// SELECT + verify UIDVALIDITY + move to trash, atomically. Aborts
+    /// without touching anything if UIDVALIDITY changed since the scan
+    /// (UIDs would point at different messages) or was never reported.
+    func trash(folder: String, expectedUIDValidity: Int?,
+               uids: [Int], trashFolder: String) async throws {
+        guard !uids.isEmpty else { return }
+        try await serialized {
+            let validity = try await self.selectLocked(folder: folder)
+            guard let expected = expectedUIDValidity, let current = validity else {
+                throw MailSweepError.message(
+                    "Could not verify the folder safely, so nothing was moved. Run Clean again.")
+            }
+            guard current == expected else {
+                throw MailSweepError.message(
+                    "The folder changed since the scan, so nothing was moved. Run Clean again.")
+            }
+            try await self.moveToTrashLocked(uids: uids, trashFolder: trashFolder)
+        }
+    }
+
+    private func selectLocked(folder: String) async throws -> Int? {
+        let lines = try await commandLocked("SELECT \(Self.quoted(folder))")
+        for line in lines {
+            if let validity = Self.parseUIDValidity(line) {
+                return validity
+            }
+        }
+        return nil
+    }
+
+    static func parseUIDValidity(_ line: String) -> Int? {
+        let upper = line.uppercased()
+        guard let range = upper.range(of: "UIDVALIDITY") else { return nil }
+        let rest = upper[range.upperBound...].drop { $0 == " " }
+        let digits = rest.prefix { $0.isNumber }
+        return Int(digits)
+    }
+
+    private func searchUIDsLocked(sinceDays: Int) async throws -> [Int] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "dd-MMM-yyyy"
+        let since = formatter.string(
+            from: Date().addingTimeInterval(-Double(sinceDays) * 86400))
+        let lines = try await commandLocked("UID SEARCH SINCE \(since)")
+        var uids: [Int] = []
+        for line in lines where line.uppercased().hasPrefix("* SEARCH") {
+            let parts = line.split(separator: " ").dropFirst(2)
+            uids.append(contentsOf: parts.compactMap { Int($0) })
+        }
+        return uids
+    }
+
+    private func fetchHeadersLocked(uids: [Int]) async throws -> [FetchedHeader] {
         guard !uids.isEmpty else { return [] }
         var results: [FetchedHeader] = []
         let chunkSize = 50
@@ -160,8 +278,8 @@ actor IMAPConnection {
         while index < uids.count {
             let chunk = Array(uids[index..<min(index + chunkSize, uids.count)])
             let set = chunk.map(String.init).joined(separator: ",")
-            let lines = try await command(
-                "UID FETCH \(set) (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+            let lines = try await commandLocked(
+                "UID FETCH \(set) (UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
             for line in lines where line.uppercased().contains("FETCH") {
                 if let parsed = Self.parseFetchLine(line) {
                     results.append(parsed)
@@ -172,53 +290,109 @@ actor IMAPConnection {
         return results
     }
 
-    /// Moves UIDs to the trash folder. Uses UID MOVE when available,
-    /// otherwise STORE \Deleted + EXPUNGE. Never permanently deletes
-    /// anything that was not just flagged by this call.
-    func moveToTrash(uids: [Int], trashFolder: String) async throws {
-        guard !uids.isEmpty else { return }
+    /// See the type comment: never a bare EXPUNGE, no fallback after a
+    /// failed MOVE, UID EXPUNGE only with UIDPLUS.
+    private func moveToTrashLocked(uids: [Int], trashFolder: String) async throws {
         let set = uids.map(String.init).joined(separator: ",")
         if capabilities.contains("MOVE") {
-            do {
-                _ = try await command("UID MOVE \(set) \(Self.quoted(trashFolder))")
-                return
-            } catch {
-                // Fall through to COPY + STORE + EXPUNGE.
-            }
+            // Failure is reported to the caller. Falling back to
+            // COPY + EXPUNGE here is exactly what caused data loss.
+            _ = try await commandLocked(
+                "UID MOVE \(set) \(Self.quoted(trashFolder))")
+            return
         }
-        _ = try await command("UID COPY \(set) \(Self.quoted(trashFolder))")
-        _ = try await command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
-        _ = try await command("EXPUNGE")
+        _ = try await commandLocked(
+            "UID COPY \(set) \(Self.quoted(trashFolder))")
+        _ = try await commandLocked(
+            "UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
+        if capabilities.contains("UIDPLUS") {
+            _ = try await commandLocked("UID EXPUNGE \(set)")
+        }
+        // Without UIDPLUS, stop here. The copy is in Trash; the original
+        // stays flagged \Deleted until a client expunges the folder.
     }
 
-    // MARK: - Wire level
+    // MARK: - Wire level (call only inside serialized blocks)
+
+    /// Sends a tagged command and returns untagged response lines
+    /// (literals inlined between sentinel markers). Throws on NO/BAD.
+    @discardableResult
+    private func commandLocked(_ text: String) async throws -> [String] {
+        guard connection != nil else {
+            throw MailSweepError.network("Not connected.")
+        }
+        tagCounter += 1
+        let tag = "A\(tagCounter)"
+        try await send("\(tag) \(text)\r\n")
+
+        var lines: [String] = []
+        while true {
+            let line = try await readLogicalLine()
+            if line.hasPrefix("\(tag) ") {
+                let rest = String(line.dropFirst(tag.count + 1))
+                if rest.hasPrefix("OK") {
+                    absorbCapabilities(from: line)
+                    return lines
+                }
+                throw MailSweepError.message("IMAP error: \(rest)")
+            }
+            lines.append(line)
+        }
+    }
 
     private func send(_ text: String) async throws {
-        guard let conn = connection else { throw MailSweepError.network("Not connected.") }
+        guard let conn = connection else {
+            throw MailSweepError.network("Not connected.")
+        }
         let data = Data(text.utf8)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, Error>) in
+            let gate = ResumeGate()
+            let timeout = DispatchWorkItem {
+                conn.cancel()
+                gate.resume(continuation, throwing: MailSweepError.network(
+                    "The mail server stopped responding. Nothing was changed; try Clean again."))
+            }
+            DispatchQueue.global().asyncAfter(
+                deadline: .now() + Self.readTimeout, execute: timeout)
             conn.send(content: data, completion: .contentProcessed { error in
+                timeout.cancel()
                 if let error = error {
-                    continuation.resume(throwing: MailSweepError.network(error.localizedDescription))
+                    gate.resume(continuation, throwing:
+                        MailSweepError.network(error.localizedDescription))
                 } else {
-                    continuation.resume()
+                    gate.resume(continuation)
                 }
             })
         }
     }
 
     private func receiveMore() async throws {
-        guard let conn = connection else { throw MailSweepError.network("Not connected.") }
+        guard let conn = connection else {
+            throw MailSweepError.network("Not connected.")
+        }
         let chunk: Data = try await withCheckedThrowingContinuation { continuation in
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+            let gate = ResumeGate()
+            let timeout = DispatchWorkItem {
+                conn.cancel()
+                gate.resume(continuation, throwing: MailSweepError.network(
+                    "The mail server stopped responding. Nothing was changed; try Clean again."))
+            }
+            DispatchQueue.global().asyncAfter(
+                deadline: .now() + Self.readTimeout, execute: timeout)
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) {
+                data, _, isComplete, error in
+                timeout.cancel()
                 if let error = error {
-                    continuation.resume(throwing: MailSweepError.network(error.localizedDescription))
+                    gate.resume(continuation, throwing:
+                        MailSweepError.network(error.localizedDescription))
                 } else if let data = data, !data.isEmpty {
-                    continuation.resume(returning: data)
+                    gate.resume(continuation, returning: data)
                 } else if isComplete {
-                    continuation.resume(throwing: MailSweepError.network("Server closed the connection."))
+                    gate.resume(continuation, throwing:
+                        MailSweepError.network("Server closed the connection."))
                 } else {
-                    continuation.resume(returning: Data())
+                    gate.resume(continuation, returning: Data())
                 }
             }
         }
@@ -248,14 +422,20 @@ actor IMAPConnection {
         return data
     }
 
-    /// Reads one logical response line, inlining any {n} literals.
+    /// Sentinel wrapping literal content so parsers can tell header text
+    /// apart from protocol text. A subject containing "UID 1234" must
+    /// never be mistaken for the message UID.
+    static let literalMark = "\u{1}"
+
+    /// Reads one logical response line, inlining any {n} literals
+    /// between sentinel markers.
     private func readLogicalLine() async throws -> String {
         var line = try await readLine()
         while let literalCount = Self.trailingLiteralCount(line) {
             let literal = try await readBytes(literalCount)
             let literalText = String(data: literal, encoding: .utf8)
                 ?? String(data: literal, encoding: .isoLatin1) ?? ""
-            line += "\n" + literalText
+            line += "\n" + Self.literalMark + literalText + Self.literalMark
             let continuation = try await readLine()
             line += continuation
         }
@@ -265,7 +445,9 @@ actor IMAPConnection {
     private static func trailingLiteralCount(_ line: String) -> Int? {
         guard line.hasSuffix("}"), let open = line.lastIndex(of: "{") else { return nil }
         let digits = line[line.index(after: open)..<line.index(before: line.endIndex)]
-        return Int(digits)
+        // {n} or {n+} (literal-plus)
+        let cleaned = digits.hasSuffix("+") ? digits.dropLast() : digits[...]
+        return Int(cleaned)
     }
 
     static func quoted(_ value: String) -> String {
@@ -275,42 +457,99 @@ actor IMAPConnection {
         return "\"\(escaped)\""
     }
 
-    private static func lastQuotedString(in line: String) -> String? {
-        var results: [String] = []
-        var current = ""
-        var inQuotes = false
-        var escaped = false
-        for char in line {
-            if escaped {
-                current.append(char)
-                escaped = false
-            } else if char == "\\" && inQuotes {
-                escaped = true
-            } else if char == "\"" {
-                if inQuotes { results.append(current); current = "" }
-                inQuotes.toggle()
-            } else if inQuotes {
-                current.append(char)
-            }
+    /// Parses one LIST response. Handles quoted and unquoted folder
+    /// names and NIL delimiters:
+    ///   * LIST (\HasNoChildren \Junk) "/" "Junk"
+    ///   * LIST (\HasNoChildren) "/" INBOX
+    ///   * LIST () NIL Deleted Messages
+    static func parseListLine(_ line: String) -> FolderInfo? {
+        var flags: [String] = []
+        var rest = line
+        if let open = line.firstIndex(of: "("),
+           let close = line.firstIndex(of: ")"), open < close {
+            flags = line[line.index(after: open)..<close]
+                .split(separator: " ").map { String($0) }
+            rest = String(line[line.index(after: close)...])
+                .trimmingCharacters(in: .whitespaces)
+        } else {
+            // No flag list: drop "* LIST".
+            rest = String(line.dropFirst("* LIST".count))
+                .trimmingCharacters(in: .whitespaces)
         }
-        return results.last
+        // Skip the hierarchy delimiter: a quoted string or NIL.
+        if rest.hasPrefix("\"") {
+            guard let end = closingQuoteIndex(in: rest) else { return nil }
+            rest = String(rest[rest.index(after: end)...])
+                .trimmingCharacters(in: .whitespaces)
+        } else if rest.uppercased().hasPrefix("NIL") {
+            rest = String(rest.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        guard !rest.isEmpty else { return nil }
+        let name: String
+        if rest.hasPrefix("\"") {
+            guard let end = closingQuoteIndex(in: rest) else { return nil }
+            name = unescapeQuoted(String(rest[rest.index(after: rest.startIndex)..<end]))
+        } else {
+            name = rest
+        }
+        guard !name.isEmpty else { return nil }
+        return FolderInfo(name: name, flags: flags)
     }
 
-    private static func parseFetchLine(_ line: String) -> FetchedHeader? {
+    private static func closingQuoteIndex(in text: String) -> String.Index? {
+        var index = text.index(after: text.startIndex)
+        while index < text.endIndex {
+            if text[index] == "\\" {
+                index = text.index(after: index)
+                if index < text.endIndex { index = text.index(after: index) }
+                continue
+            }
+            if text[index] == "\"" { return index }
+            index = text.index(after: index)
+        }
+        return nil
+    }
+
+    private static func unescapeQuoted(_ text: String) -> String {
+        var result = ""
+        var escaped = false
+        for char in text {
+            if escaped {
+                result.append(char)
+                escaped = false
+            } else if char == "\\" {
+                escaped = true
+            } else {
+                result.append(char)
+            }
+        }
+        return result
+    }
+
+    static func parseFetchLine(_ line: String) -> FetchedHeader? {
         // * 12 FETCH (UID 345 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {210}
-        // From: ...
-        // Subject: ...
-        // Date: ...
-        //
-        // )
-        guard let uidRange = line.range(of: "UID ") else { return nil }
-        let afterUID = line[uidRange.upperBound...]
+        // <literal>From: ... Subject: ... Date: ...</literal>)
+        // The UID is parsed only from protocol text outside the literal,
+        // so header content can never redirect a trash to another message.
+        let segments = line.components(separatedBy: literalMark)
+        let protocolText = stride(from: 0, to: segments.count, by: 2)
+            .map { segments[$0] }.joined(separator: " ")
+        let literalText = stride(from: 1, to: segments.count, by: 2)
+            .map { segments[$0] }.joined(separator: "\n")
+
+        guard let uidRange = protocolText.range(of: "UID ") else { return nil }
+        let afterUID = protocolText[uidRange.upperBound...]
         let uidDigits = afterUID.prefix { $0.isNumber }
         guard let uid = Int(uidDigits) else { return nil }
 
         var fields: [String: String] = [:]
         var currentKey: String?
-        for rawLine in line.split(separator: "\n", omittingEmptySubsequences: false) {
+        // Normalize CRLF first: "\r\n" is one grapheme cluster in Swift,
+        // so splitting on "\n" alone never splits real IMAP headers.
+        let normalized = literalText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
             let text = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
             if text.hasPrefix(" ") || text.hasPrefix("\t") {
                 if let key = currentKey {
@@ -357,12 +596,43 @@ actor IMAPConnection {
     }
 }
 
+/// Guards a checked continuation against double-resume when a timeout
+/// races the real completion.
+final class ResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+
+    private func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if resumed { return false }
+        resumed = true
+        return true
+    }
+
+    func resume(_ continuation: CheckedContinuation<Void, Error>) {
+        if claim() { continuation.resume() }
+    }
+
+    func resume<T>(_ continuation: CheckedContinuation<T, Error>, returning value: T) {
+        if claim() { continuation.resume(returning: value) }
+    }
+
+    func resume<T>(_ continuation: CheckedContinuation<T, Error>, throwing error: Error) {
+        if claim() { continuation.resume(throwing: error) }
+    }
+}
+
 /// IMAP-backed service for iCloud Mail and Gmail app passwords.
-final class IMAPService: MailService {
+/// Connections are keyed by account identity: a connection opened for
+/// one account is never reused for another.
+actor IMAPService: MailService {
     let host: String
-    private var connection: IMAPConnection?
-    private var trashFolder: String?
-    private var selectedFolder: String?
+    private struct Session {
+        var connection: IMAPConnection
+        var trashFolder: String?
+    }
+    private var sessions: [UUID: Session] = [:]
 
     init(provider: Provider) {
         switch provider {
@@ -374,38 +644,42 @@ final class IMAPService: MailService {
     /// Verifies credentials with a real login. Used by the Add Account flow.
     func verify(email: String, appPassword: String) async throws {
         let conn = IMAPConnection(host: host)
-        try await conn.connect()
-        do {
-            try await conn.login(user: email, password: appPassword)
-        } catch {
-            await conn.disconnect()
-            throw error
-        }
+        try await conn.connectAndLogin(user: email, password: appPassword)
         await conn.disconnect()
     }
 
     func disconnect() async {
-        await connection?.disconnect()
-        connection = nil
-        selectedFolder = nil
+        for session in sessions.values {
+            await session.connection.disconnect()
+        }
+        sessions = [:]
     }
 
-    private func open(account: MailAccount) async throws -> IMAPConnection {
-        if let existing = connection { return existing }
-        guard let password = Keychain.get(Keychain.appPasswordKey(accountID: account.id)) else {
-            throw MailSweepError.authFailed("App password missing. Remove the account and add it again.")
+    private func open(account: MailAccount) async throws -> Session {
+        if let existing = sessions[account.id] { return existing }
+        let password: String
+        switch Keychain.getResult(Keychain.appPasswordKey(accountID: account.id)) {
+        case .found(let value):
+            password = value
+        case .missing:
+            throw MailSweepError.authFailed(
+                "App password missing. Remove the account and add it again.")
+        case .unavailable:
+            throw MailSweepError.authFailed(
+                "Keychain is locked. Unlock your iPhone and try Clean again.")
         }
         let conn = IMAPConnection(host: host)
-        try await conn.connect()
-        try await conn.login(user: account.email, password: password)
-        connection = conn
-        return conn
+        try await conn.connectAndLogin(user: account.email, password: password)
+        let session = Session(connection: conn, trashFolder: nil)
+        sessions[account.id] = session
+        return session
     }
 
     func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
-        let conn = try await open(account: account)
-        let folders = try await conn.listFolders()
-        trashFolder = Self.pickTrashFolder(folders, provider: account.provider)
+        var session = try await open(account: account)
+        let folders = try await session.connection.listFolders()
+        session.trashFolder = Self.pickTrashFolder(folders, provider: account.provider)
+        sessions[account.id] = session
 
         var targets: [(folder: String, display: String)] = [("INBOX", "Inbox")]
         if let junk = Self.pickJunkFolder(folders, provider: account.provider) {
@@ -414,51 +688,56 @@ final class IMAPService: MailService {
 
         var all: [MessageHeader] = []
         for target in targets {
-            try await conn.select(folder: target.folder)
-            selectedFolder = target.folder
-            let uids = try await conn.searchUIDs(sinceDays: scanDays)
-            let capped = Array(uids.suffix(500))
-            let fetched = try await conn.fetchHeaders(uids: capped)
-            for item in fetched {
+            let scan = try await session.connection.scanFolder(
+                target.folder, sinceDays: scanDays)
+            for item in scan.headers {
                 let (name, email) = HeaderParsing.parseFrom(item.from)
                 all.append(MessageHeader(
                     id: String(item.uid), accountID: account.id,
                     folder: target.display, folderKey: target.folder,
                     fromName: name, fromEmail: email,
-                    subject: item.subject, date: item.date))
+                    subject: item.subject, date: item.date,
+                    uidValidity: scan.uidValidity))
             }
         }
         return all
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws {
-        let conn = try await open(account: account)
+        var session = try await open(account: account)
         guard let uid = Int(message.id) else {
             throw MailSweepError.message("Bad message id.")
         }
-        if selectedFolder != message.folderKey {
-            try await conn.select(folder: message.folderKey)
-            selectedFolder = message.folderKey
+        if session.trashFolder == nil {
+            let folders = try await session.connection.listFolders()
+            session.trashFolder = Self.pickTrashFolder(folders, provider: account.provider)
+            sessions[account.id] = session
         }
-        let destination = trashFolder ??
-            (account.provider == .gmail ? "[Gmail]/Trash" : "Deleted Messages")
-        try await conn.moveToTrash(uids: [uid], trashFolder: destination)
+        // Fail safe: never guess a trash destination. A folder named
+        // "Deleted invoices" is not Trash.
+        guard let destination = session.trashFolder else {
+            throw MailSweepError.message(
+                "Could not find a Trash folder on the server, so nothing was moved.")
+        }
+        try await session.connection.trash(
+            folder: message.folderKey,
+            expectedUIDValidity: message.uidValidity,
+            uids: [uid], trashFolder: destination)
     }
 
+    /// Exact or special-use-flagged matches only. A "contains" fallback
+    /// picked folders like "Not spam" as Junk; that class of mistake is
+    /// now impossible, and a missing match fails safe instead.
     private static func pickJunkFolder(_ folders: [IMAPConnection.FolderInfo],
                                        provider: Provider) -> String? {
         if let flagged = folders.first(where: {
             $0.flags.contains { $0.lowercased() == "\\junk" }
         }) { return flagged.name }
-        let names = provider == .gmail ? ["[Gmail]/Spam", "Spam"] : ["Junk", "Junk Email"]
-        for name in names {
-            if let match = folders.first(where: { $0.name.lowercased() == name.lowercased() }) {
-                return match.name
-            }
-        }
-        return folders.first {
-            $0.name.lowercased().contains("junk") || $0.name.lowercased().contains("spam")
-        }?.name
+        let names = provider == .gmail
+            ? ["[Gmail]/Spam", "Spam", "INBOX.Spam", "INBOX/Spam"]
+            : ["Junk", "Junk Email", "INBOX.Junk", "INBOX/Junk",
+               "INBOX.Junk Email"]
+        return exactMatch(folders, names: names)
     }
 
     private static func pickTrashFolder(_ folders: [IMAPConnection.FolderInfo],
@@ -467,16 +746,22 @@ final class IMAPService: MailService {
             $0.flags.contains { $0.lowercased() == "\\trash" }
         }) { return flagged.name }
         let names = provider == .gmail
-            ? ["[Gmail]/Trash", "Trash"]
-            : ["Deleted Messages", "Trash"]
+            ? ["[Gmail]/Trash", "Trash", "INBOX.Trash", "INBOX/Trash"]
+            : ["Deleted Messages", "Trash", "Deleted Items",
+               "INBOX.Deleted Messages", "INBOX/Deleted Messages",
+               "INBOX.Trash", "INBOX/Trash"]
+        return exactMatch(folders, names: names)
+    }
+
+    private static func exactMatch(_ folders: [IMAPConnection.FolderInfo],
+                                   names: [String]) -> String? {
         for name in names {
-            if let match = folders.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            if let match = folders.first(where: {
+                $0.name.lowercased() == name.lowercased()
+            }) {
                 return match.name
             }
         }
-        return folders.first {
-            $0.name.lowercased().contains("trash") ||
-            $0.name.lowercased().contains("deleted")
-        }?.name
+        return nil
     }
 }

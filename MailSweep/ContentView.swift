@@ -3,15 +3,22 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var state: AppState
     @State private var didAutoClean = false
+    // Simulator proof hooks: -tabActivity / -tabSettings open that tab.
+    @State private var selectedTab = ProcessInfo.processInfo.arguments.contains("-tabSettings")
+        ? 2
+        : (ProcessInfo.processInfo.arguments.contains("-tabActivity") ? 1 : 0)
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             HomeView()
                 .tabItem { Label("Clean", systemImage: "sparkles") }
+                .tag(0)
             ActivityView()
                 .tabItem { Label("Activity", systemImage: "clock.arrow.circlepath") }
+                .tag(1)
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }
+                .tag(2)
         }
         .tint(.cyan)
         .sheet(isPresented: $state.showResults) {

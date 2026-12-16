@@ -2,6 +2,7 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @State private var showAddAccount = false
 
     var body: some View {
@@ -45,6 +46,18 @@ struct HomeView: View {
             .sheet(isPresented: $showAddAccount) {
                 AddAccountView()
                     .environmentObject(state)
+            }
+            .onAppear {
+                // Simulator proof hook: -addAccount opens Add Account.
+                // Delayed: a sheet requested during first render is
+                // dropped by SwiftUI.
+                if ProcessInfo.processInfo.arguments.contains(where: {
+                    $0.hasPrefix("-addAccount") || $0.hasPrefix("-setup")
+                }) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        showAddAccount = true
+                    }
+                }
             }
         }
     }
@@ -106,9 +119,11 @@ struct HomeView: View {
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
-                            if account.isDemo {
+                            if account.isDemo && !dynamicTypeSize.isAccessibilitySize {
                                 Text("DEMO")
                                     .font(.caption2.bold())
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Color.purple.opacity(0.5), in: Capsule())
@@ -121,7 +136,11 @@ struct HomeView: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    if state.isCleaning && state.cleaningAccountEmail == account.email {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        // At accessibility text sizes the name needs the
+                        // full width; the count column would crush it.
+                        EmptyView()
+                    } else if state.isCleaning && state.cleaningAccountEmail == account.email {
                         ProgressView()
                             .tint(.cyan)
                     } else if let count = account.lastTrashedCount {

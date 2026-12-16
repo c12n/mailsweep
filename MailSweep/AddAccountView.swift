@@ -4,11 +4,20 @@ struct AddAccountView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.dismiss) var dismiss
 
-    @State private var provider: Provider = .gmail
+    // Simulator proof hooks: -addAccountOutlook / -addAccountICloud pick
+    // the provider; -setupGoogle / -setupMicrosoft open the one-time
+    // setup sheet exactly as tapping Sign in with no client ID does.
+    @State private var provider: Provider =
+        ProcessInfo.processInfo.arguments.contains("-addAccountOutlook") ||
+        ProcessInfo.processInfo.arguments.contains("-setupMicrosoft")
+        ? .outlook
+        : (ProcessInfo.processInfo.arguments.contains("-addAccountICloud")
+           ? .icloud : .gmail)
     @State private var email = ""
     @State private var appPassword = ""
     @State private var isWorking = false
     @State private var errorMessage: String?
+    @State private var setupProvider: Provider?
 
     var body: some View {
         NavigationStack {
@@ -34,6 +43,29 @@ struct AddAccountView: View {
                         }
                     }
                     .padding(18)
+                }
+            }
+            .sheet(item: $setupProvider) { setup in
+                AdvancedSetupSheet(provider: setup) {
+                    // Client ID saved: continue straight into sign-in.
+                    Task {
+                        await connect {
+                            try await state.connectOAuth(provider: setup)
+                        }
+                    }
+                }
+            }
+            .onAppear {
+                // Simulator proof hooks, delayed so the sheet presents
+                // after this view is on screen (same as a real tap).
+                let arguments = ProcessInfo.processInfo.arguments
+                let hook: Provider? = arguments.contains("-setupGoogle")
+                    ? .gmail
+                    : (arguments.contains("-setupMicrosoft") ? .outlook : nil)
+                if let hook = hook {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        setupProvider = hook
+                    }
                 }
             }
             .navigationTitle("Add Account")
@@ -88,7 +120,7 @@ struct AddAccountView: View {
                 buttonTitle: "Sign in with Google",
                 tint: .red
             ) {
-                await connect { try await state.connectOAuth(provider: .gmail) }
+                await signIn(provider: .gmail)
             }
 
             alternativeDivider
@@ -122,7 +154,7 @@ struct AddAccountView: View {
                 buttonTitle: "Sign in with Microsoft",
                 tint: .blue
             ) {
-                await connect { try await state.connectOAuth(provider: .outlook) }
+                await signIn(provider: .outlook)
             }
 
             HStack(alignment: .top, spacing: 10) {
@@ -223,7 +255,14 @@ struct AddAccountView: View {
                             in: RoundedRectangle(cornerRadius: 12))
                 .foregroundStyle(.white)
             Button {
-                Task { await action() }
+                if email.trimmingCharacters(in: .whitespaces).isEmpty ||
+                    appPassword.isEmpty {
+                    errorMessage = "Enter your email address and an app " +
+                        "password first. The steps above explain where to " +
+                        "generate the app password."
+                } else {
+                    Task { await action() }
+                }
             } label: {
                 HStack {
                     if isWorking {
@@ -240,7 +279,7 @@ struct AddAccountView: View {
                                    startPoint: .leading, endPoint: .trailing),
                     in: RoundedRectangle(cornerRadius: 16))
             }
-            .disabled(isWorking || email.isEmpty || appPassword.isEmpty)
+            .disabled(isWorking)
             .opacity(email.isEmpty || appPassword.isEmpty ? 0.55 : 1)
         }
         .padding(18)
@@ -257,6 +296,19 @@ struct AddAccountView: View {
         }
     }
 
+    /// Sign-in must never silently do nothing. With no client ID yet,
+    /// the tap opens the one-time setup sheet directly; saving there
+    /// continues into the provider sign-in page.
+    private func signIn(provider: Provider) async {
+        let oauthProvider: OAuthProvider = provider == .gmail ? .google : .microsoft
+        if oauthProvider.clientID() == nil {
+            errorMessage = nil
+            setupProvider = provider
+            return
+        }
+        await connect { try await state.connectOAuth(provider: provider) }
+    }
+
     private func connect(_ work: () async throws -> Void) async {
         isWorking = true
         errorMessage = nil
@@ -268,4 +320,9 @@ struct AddAccountView: View {
             errorMessage = error.localizedDescription
         }
     }
+}
+
+
+extension Provider: Identifiable {
+    public var id: String { rawValue }
 }
