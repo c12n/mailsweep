@@ -1,0 +1,290 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		E00000000000000000000001 /* MailSweepApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000001 /* MailSweepApp.swift */; };
+		E00000000000000000000002 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000002 /* Models.swift */; };
+		E00000000000000000000003 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000003 /* Keychain.swift */; };
+		E00000000000000000000004 /* RulesEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000004 /* RulesEngine.swift */; };
+		E00000000000000000000005 /* OAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000005 /* OAuth.swift */; };
+		E00000000000000000000006 /* GmailService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000006 /* GmailService.swift */; };
+		E00000000000000000000007 /* OutlookService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000007 /* OutlookService.swift */; };
+		E00000000000000000000008 /* IMAPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000008 /* IMAPClient.swift */; };
+		E00000000000000000000009 /* DemoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000009 /* DemoService.swift */; };
+		E0000000000000000000000A /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0000000000000000000000A /* AppState.swift */; };
+		E0000000000000000000000B /* GlassStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0000000000000000000000B /* GlassStyle.swift */; };
+		E0000000000000000000000C /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0000000000000000000000C /* ContentView.swift */; };
+		E0000000000000000000000D /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0000000000000000000000D /* HomeView.swift */; };
+		E0000000000000000000000E /* AddAccountView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0000000000000000000000E /* AddAccountView.swift */; };
+		E0000000000000000000000F /* ResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0000000000000000000000F /* ResultsView.swift */; };
+		E00000000000000000000010 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000010 /* SettingsView.swift */; };
+		E00000000000000000000064 /* AppIcon60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000064 /* AppIcon60x60@2x.png */; };
+		E00000000000000000000065 /* AppIcon60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000065 /* AppIcon60x60@3x.png */; };
+		E00000000000000000000066 /* AppIcon1024.png in Resources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000066 /* AppIcon1024.png */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		D00000000000000000000001 /* MailSweepApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailSweepApp.swift; sourceTree = "<group>"; };
+		D00000000000000000000002 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		D00000000000000000000003 /* Keychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keychain.swift; sourceTree = "<group>"; };
+		D00000000000000000000004 /* RulesEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RulesEngine.swift; sourceTree = "<group>"; };
+		D00000000000000000000005 /* OAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OAuth.swift; sourceTree = "<group>"; };
+		D00000000000000000000006 /* GmailService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GmailService.swift; sourceTree = "<group>"; };
+		D00000000000000000000007 /* OutlookService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutlookService.swift; sourceTree = "<group>"; };
+		D00000000000000000000008 /* IMAPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMAPClient.swift; sourceTree = "<group>"; };
+		D00000000000000000000009 /* DemoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoService.swift; sourceTree = "<group>"; };
+		D0000000000000000000000A /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		D0000000000000000000000B /* GlassStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassStyle.swift; sourceTree = "<group>"; };
+		D0000000000000000000000C /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		D0000000000000000000000D /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		D0000000000000000000000E /* AddAccountView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddAccountView.swift; sourceTree = "<group>"; };
+		D0000000000000000000000F /* ResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResultsView.swift; sourceTree = "<group>"; };
+		D00000000000000000000010 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		D00000000000000000000064 /* AppIcon60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon60x60@2x.png"; sourceTree = "<group>"; };
+		D00000000000000000000065 /* AppIcon60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon60x60@3x.png"; sourceTree = "<group>"; };
+		D00000000000000000000066 /* AppIcon1024.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon1024.png"; sourceTree = "<group>"; };
+		D000000000000000000000C8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		555555555555555555555555 /* MailSweep.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MailSweep.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		BBBBBBBBBBBBBBBBBBBBBBBB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		222222222222222222222222 = {
+			isa = PBXGroup;
+			children = (
+				333333333333333333333333 /* MailSweep */,
+				444444444444444444444444 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		333333333333333333333333 /* MailSweep */ = {
+			isa = PBXGroup;
+			children = (
+				D00000000000000000000001 /* MailSweepApp.swift */,
+				D00000000000000000000002 /* Models.swift */,
+				D00000000000000000000003 /* Keychain.swift */,
+				D00000000000000000000004 /* RulesEngine.swift */,
+				D00000000000000000000005 /* OAuth.swift */,
+				D00000000000000000000006 /* GmailService.swift */,
+				D00000000000000000000007 /* OutlookService.swift */,
+				D00000000000000000000008 /* IMAPClient.swift */,
+				D00000000000000000000009 /* DemoService.swift */,
+				D0000000000000000000000A /* AppState.swift */,
+				D0000000000000000000000B /* GlassStyle.swift */,
+				D0000000000000000000000C /* ContentView.swift */,
+				D0000000000000000000000D /* HomeView.swift */,
+				D0000000000000000000000E /* AddAccountView.swift */,
+				D0000000000000000000000F /* ResultsView.swift */,
+				D00000000000000000000010 /* SettingsView.swift */,
+				D000000000000000000000C8 /* Info.plist */,
+				D00000000000000000000064 /* AppIcon60x60@2x.png */,
+				D00000000000000000000065 /* AppIcon60x60@3x.png */,
+				D00000000000000000000066 /* AppIcon1024.png */,
+			);
+			path = MailSweep;
+			sourceTree = "<group>";
+		};
+		444444444444444444444444 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				555555555555555555555555 /* MailSweep.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		666666666666666666666666 /* MailSweep */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 888888888888888888888888 /* Build configuration list for PBXNativeTarget "MailSweep" */;
+			buildPhases = (
+				AAAAAAAAAAAAAAAAAAAAAAAA /* Sources */,
+				BBBBBBBBBBBBBBBBBBBBBBBB /* Frameworks */,
+				CCCCCCCCCCCCCCCCCCCCCCCC /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MailSweep;
+			productName = MailSweep;
+			productReference = 555555555555555555555555 /* MailSweep.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		111111111111111111111111 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					666666666666666666666666 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = 777777777777777777777777 /* Build configuration list for PBXProject "MailSweep" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 222222222222222222222222;
+			productRefGroup = 444444444444444444444444 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				666666666666666666666666 /* MailSweep */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		CCCCCCCCCCCCCCCCCCCCCCCC /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E00000000000000000000064 /* AppIcon60x60@2x.png in Resources */,
+				E00000000000000000000065 /* AppIcon60x60@3x.png in Resources */,
+				E00000000000000000000066 /* AppIcon1024.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AAAAAAAAAAAAAAAAAAAAAAAA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E00000000000000000000001 /* MailSweepApp.swift in Sources */,
+				E00000000000000000000002 /* Models.swift in Sources */,
+				E00000000000000000000003 /* Keychain.swift in Sources */,
+				E00000000000000000000004 /* RulesEngine.swift in Sources */,
+				E00000000000000000000005 /* OAuth.swift in Sources */,
+				E00000000000000000000006 /* GmailService.swift in Sources */,
+				E00000000000000000000007 /* OutlookService.swift in Sources */,
+				E00000000000000000000008 /* IMAPClient.swift in Sources */,
+				E00000000000000000000009 /* DemoService.swift in Sources */,
+				E0000000000000000000000A /* AppState.swift in Sources */,
+				E0000000000000000000000B /* GlassStyle.swift in Sources */,
+				E0000000000000000000000C /* ContentView.swift in Sources */,
+				E0000000000000000000000D /* HomeView.swift in Sources */,
+				E0000000000000000000000E /* AddAccountView.swift in Sources */,
+				E0000000000000000000000F /* ResultsView.swift in Sources */,
+				E00000000000000000000010 /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		999999999999999999999991 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		999999999999999999999992 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		999999999999999999999993 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MailSweep/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.c12n.mailsweep;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		999999999999999999999994 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MailSweep/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.c12n.mailsweep;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		777777777777777777777777 /* Build configuration list for PBXProject "MailSweep" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				999999999999999999999991 /* Debug */,
+				999999999999999999999992 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		888888888888888888888888 /* Build configuration list for PBXNativeTarget "MailSweep" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				999999999999999999999993 /* Debug */,
+				999999999999999999999994 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 111111111111111111111111 /* Project object */;
+}

@@ -1,0 +1,131 @@
+import Foundation
+
+enum Provider: String, Codable, CaseIterable {
+    case gmail
+    case outlook
+    case icloud
+    case demo
+
+    var title: String {
+        switch self {
+        case .gmail: return "Gmail"
+        case .outlook: return "Outlook"
+        case .icloud: return "iCloud Mail"
+        case .demo: return "Demo"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .gmail: return "envelope.fill"
+        case .outlook: return "envelope.badge.fill"
+        case .icloud: return "cloud.fill"
+        case .demo: return "sparkles"
+        }
+    }
+}
+
+enum AuthMethod: String, Codable {
+    case oauth
+    case imapAppPassword
+    case demo
+
+    var title: String {
+        switch self {
+        case .oauth: return "Signed in"
+        case .imapAppPassword: return "App password"
+        case .demo: return "Demo"
+        }
+    }
+}
+
+struct MailAccount: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var provider: Provider
+    var authMethod: AuthMethod
+    var email: String
+    var displayName: String
+    var addedAt: Date = Date()
+    var lastCleanedAt: Date?
+    var lastTrashedCount: Int?
+
+    var isDemo: Bool { provider == .demo || authMethod == .demo }
+}
+
+struct MessageHeader: Identifiable, Hashable {
+    var id: String            // provider message id, or IMAP UID as string
+    var accountID: UUID
+    var folder: String        // display folder, e.g. Inbox / Spam / Junk
+    var folderKey: String     // provider folder identifier used for trash calls
+    var fromName: String
+    var fromEmail: String
+    var subject: String
+    var date: Date?
+
+    var senderDisplay: String {
+        if fromName.isEmpty { return fromEmail }
+        return "\(fromName) <\(fromEmail)>"
+    }
+}
+
+enum Verdict: Equatable {
+    case trash(category: String, reason: String)
+    case borderline(reason: String)
+    case keep
+}
+
+struct ResultItem: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var sender: String
+    var subject: String
+    var category: String
+    var folder: String
+}
+
+struct AccountCleanResult: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var accountEmail: String
+    var providerRaw: String
+    var scanned: Int = 0
+    var trashed: [ResultItem] = []
+    var borderline: [ResultItem] = []
+    var error: String?
+
+    var providerTitle: String {
+        Provider(rawValue: providerRaw)?.title ?? providerRaw
+    }
+}
+
+struct CleanRun: Codable, Identifiable, Hashable {
+    var id: UUID = UUID()
+    var date: Date = Date()
+    var results: [AccountCleanResult] = []
+
+    var totalTrashed: Int { results.reduce(0) { $0 + $1.trashed.count } }
+    var totalScanned: Int { results.reduce(0) { $0 + $1.scanned } }
+    var totalBorderline: Int { results.reduce(0) { $0 + $1.borderline.count } }
+    var errorCount: Int { results.filter { $0.error != nil }.count }
+}
+
+enum MailSweepError: LocalizedError {
+    case message(String)
+    case notConfigured(String)
+    case authFailed(String)
+    case network(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let text): return text
+        case .notConfigured(let text): return text
+        case .authFailed(let text): return text
+        case .network(let text): return text
+        }
+    }
+}
+
+/// A mail provider backend. Implementations fetch headers and trash messages.
+/// Trash always means "move to Trash / Deleted Items", never permanent delete.
+protocol MailService {
+    func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader]
+    func trash(account: MailAccount, message: MessageHeader) async throws
+}

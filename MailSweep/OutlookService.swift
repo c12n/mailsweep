@@ -1,0 +1,113 @@
+import Foundation
+
+/// Microsoft Graph backend (OAuth). Scans Inbox + Junk Email, moves clear
+/// scams to Deleted Items. Outlook has no app-password route: Microsoft
+/// disabled basic auth, so sign-in is OAuth only.
+struct OutlookService: MailService {
+    private let base = "https://graph.microsoft.com/v1.0"
+    private let maxPerFolder = 500
+
+    func profileEmail(accessToken: String) async throws -> (email: String, name: String) {
+        let data = try await get("\(base)/me?$select=mail,userPrincipalName,displayName",
+                                 token: accessToken)
+        struct Me: Decodable {
+            var mail: String?
+            var userPrincipalName: String?
+            var displayName: String?
+        }
+        let me = try JSONDecoder().decode(Me.self, from: data)
+        let email = me.mail ?? me.userPrincipalName ?? ""
+        return (email, me.displayName ?? email)
+    }
+
+    func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
+        let token = try await OAuthSession.validAccessToken(provider: .microsoft, accountID: account.id)
+        let since = ISO8601DateFormatter().string(
+            from: Date().addingTimeInterval(-Double(scanDays) * 86400))
+        var all: [MessageHeader] = []
+        for (folderID, folderName) in [("inbox", "Inbox"), ("junkemail", "Junk")] {
+            var url: String? = "\(base)/me/mailFolders/\(folderID)/messages" +
+                "?$top=100&$select=id,subject,from,receivedDateTime" +
+                "&$orderby=receivedDateTime%20desc" +
+                "&$filter=receivedDateTime%20ge%20\(since)"
+            var count = 0
+            while let current = url, count < maxPerFolder {
+                let data = try await get(current, token: token)
+                struct Page: Decodable {
+                    struct Item: Decodable {
+                        struct From: Decodable {
+                            struct Address: Decodable { var name: String?; var address: String? }
+                            var emailAddress: Address?
+                        }
+                        var id: String
+                        var subject: String?
+                        var from: From?
+                        var receivedDateTime: String?
+                    }
+                    var value: [Item]
+                    var nextLink: String?
+                    enum CodingKeys: String, CodingKey {
+                        case value
+                        case nextLink = "@odata.nextLink"
+                    }
+                }
+                let page = try JSONDecoder().decode(Page.self, from: data)
+                for item in page.value {
+                    let date = item.receivedDateTime.flatMap {
+                        ISO8601DateFormatter().date(from: $0)
+                    }
+                    all.append(MessageHeader(
+                        id: item.id, accountID: account.id,
+                        folder: folderName, folderKey: folderID,
+                        fromName: item.from?.emailAddress?.name ?? "",
+                        fromEmail: item.from?.emailAddress?.address ?? "",
+                        subject: item.subject ?? "(no subject)", date: date))
+                    count += 1
+                }
+                url = page.nextLink
+            }
+        }
+        return all
+    }
+
+    func trash(account: MailAccount, message: MessageHeader) async throws {
+        let token = try await OAuthSession.validAccessToken(provider: .microsoft, accountID: account.id)
+        let encodedID = message.id.addingPercentEncoding(
+            withAllowedCharacters: .urlPathAllowed) ?? message.id
+        _ = try await postJSON("\(base)/me/messages/\(encodedID)/move",
+                               token: token,
+                               body: ["destinationId": "deleteditems"])
+    }
+
+    private func get(_ urlString: String, token: String) async throws -> Data {
+        guard let url = URL(string: urlString) else { throw MailSweepError.message("Bad URL.") }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await perform(request)
+    }
+
+    private func postJSON(_ urlString: String, token: String, body: [String: String]) async throws -> Data {
+        guard let url = URL(string: urlString) else { throw MailSweepError.message("Bad URL.") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try await perform(request)
+    }
+
+    private func perform(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MailSweepError.network("No response from Microsoft Graph.")
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw MailSweepError.authFailed("Microsoft sign-in expired or was revoked. Sign in again.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw MailSweepError.network("Outlook error \(http.statusCode). \(text.prefix(160))")
+        }
+        return data
+    }
+}

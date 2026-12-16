@@ -1,0 +1,8 @@
+build-device/
+build-sim/
+Payload/
+*.ipa
+xcuserdata/
+DerivedData/
+.DS_Store
+release/
