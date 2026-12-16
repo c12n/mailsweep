@@ -25,7 +25,15 @@ final class AppState: ObservableObject {
             scanDays = defaults.integer(forKey: "scanDays")
         }
         if let saved = defaults.stringArray(forKey: "allowlist"), !saved.isEmpty {
-            allowlist = saved
+            // One-time merge of new safety defaults on upgrade, so an
+            // allowlist saved by an older version gains newly protected
+            // domains. User removals after this merge stick.
+            if defaults.bool(forKey: "allowlistMerged102") {
+                allowlist = saved
+            } else {
+                allowlist = Array(Set(saved).union(RulesEngine.defaultAllowlist)).sorted()
+                defaults.set(true, forKey: "allowlistMerged102")
+            }
         }
         loadAccounts()
         loadActivity()
@@ -77,7 +85,10 @@ final class AppState: ObservableObject {
 
         let account = MailAccount(provider: provider, authMethod: .oauth,
                                   email: email, displayName: displayName)
-        tokens.save(accountID: account.id)
+        guard tokens.save(accountID: account.id) else {
+            throw MailSweepError.authFailed(
+                "Could not save the sign-in to Keychain. Unlock your iPhone and try again.")
+        }
         accounts.append(account)
         saveAccounts()
     }
@@ -99,7 +110,11 @@ final class AppState: ObservableObject {
 
         let account = MailAccount(provider: provider, authMethod: .imapAppPassword,
                                   email: trimmedEmail, displayName: trimmedEmail)
-        Keychain.set(trimmedPassword, for: Keychain.appPasswordKey(accountID: account.id))
+        guard Keychain.set(trimmedPassword,
+                           for: Keychain.appPasswordKey(accountID: account.id)) else {
+            throw MailSweepError.authFailed(
+                "Could not save the app password to Keychain. Unlock your iPhone and try again.")
+        }
         accounts.append(account)
         saveAccounts()
     }

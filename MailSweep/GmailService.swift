@@ -15,8 +15,14 @@ struct GmailService: MailService {
         // On 401 mid-scan: refresh once and retry the scan once.
         try await OAuthSession.withValidToken(provider: .google, accountID: account.id) { token in
             var all: [MessageHeader] = []
-            for (query, folder) in [("in:inbox", "Inbox"), ("in:spam", "Spam")] {
-                let ids = try await listMessageIDs(token: token, query: "\(query) newer_than:\(scanDays)d")
+            // The Gmail API excludes Spam and Trash by default, so the
+            // in:spam query returns nothing unless includeSpamTrash is
+            // set. Inbox keeps the default exclusion.
+            for (query, folder, includeSpamTrash) in
+                [("in:inbox", "Inbox", false), ("in:spam", "Spam", true)] {
+                let ids = try await listMessageIDs(
+                    token: token, query: "\(query) newer_than:\(scanDays)d",
+                    includeSpamTrash: includeSpamTrash)
                 let headers = try await fetchMetadata(token: token, ids: ids,
                                                       accountID: account.id, folder: folder)
                 all.append(contentsOf: headers)
@@ -26,6 +32,10 @@ struct GmailService: MailService {
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws {
+        guard message.accountID == account.id else {
+            throw MailSweepError.message(
+                "Message belongs to a different account; nothing was moved.")
+        }
         try await OAuthSession.withValidToken(provider: .google, accountID: account.id) { token in
             _ = try await post("\(base)/messages/\(message.id)/trash", token: token)
         }
@@ -33,14 +43,17 @@ struct GmailService: MailService {
 
     // MARK: - Internals
 
-    private func listMessageIDs(token: String, query: String) async throws -> [String] {
+    private func listMessageIDs(token: String, query: String,
+                                includeSpamTrash: Bool) async throws -> [String] {
         var ids: [String] = []
         var pageToken: String?
         repeat {
             var components = URLComponents(string: "\(base)/messages")!
             components.queryItems = [
                 URLQueryItem(name: "q", value: query),
-                URLQueryItem(name: "maxResults", value: "100")
+                URLQueryItem(name: "maxResults", value: "100"),
+                URLQueryItem(name: "includeSpamTrash",
+                             value: includeSpamTrash ? "true" : "false")
             ]
             if let pageToken = pageToken {
                 components.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken))
@@ -93,7 +106,13 @@ struct GmailService: MailService {
             URLQueryItem(name: "metadataHeaders", value: "Subject"),
             URLQueryItem(name: "metadataHeaders", value: "Date")
         ]
-        let data = try await get(components.url!.absoluteString, token: token)
+        let data: Data
+        do {
+            data = try await get(components.url!.absoluteString, token: token)
+        } catch MailSweepError.httpStatus(404) {
+            // Deleted between list and fetch: skip it, never abort scan.
+            return nil
+        }
         struct MessageResponse: Decodable {
             struct Payload: Decodable {
                 struct Header: Decodable { var name: String; var value: String }
@@ -135,22 +154,50 @@ struct GmailService: MailService {
     }
 
     private func perform(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw MailSweepError.network("No response from Gmail.")
+        // 429 / rate-limit 403: back off and retry a few times instead
+        // of aborting the whole scan.
+        var attempt = 0
+        while true {
+            attempt += 1
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw MailSweepError.network("No response from Gmail.")
+            }
+            if http.statusCode == 401 {
+                throw MailSweepError.unauthorized
+            }
+            if http.statusCode == 404 {
+                throw MailSweepError.httpStatus(404)
+            }
+            let bodyText = String(data: data, encoding: .utf8) ?? ""
+            let rateLimited = http.statusCode == 429 ||
+                (http.statusCode == 403 &&
+                 (bodyText.contains("rateLimitExceeded") ||
+                  bodyText.contains("userRateLimitExceeded") ||
+                  bodyText.contains("quotaExceeded")))
+            if rateLimited {
+                if attempt <= 3 {
+                    let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
+                        .flatMap { Double($0) }
+                    let delay = retryAfter ?? Double(attempt * attempt)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw MailSweepError.network(
+                    "Gmail rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+            }
+            if http.statusCode == 403 {
+                // Distinguish quota (handled above) from missing scope:
+                // only the latter needs a fresh sign-in.
+                throw MailSweepError.authFailed(
+                    "Gmail refused access. Mail permission may not have been granted during sign-in. Remove the account and sign in again, leaving the mail permission ticked.")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw MailSweepError.network(
+                    "Gmail error \(http.statusCode). \(bodyText.prefix(160))")
+            }
+            return data
         }
-        if http.statusCode == 401 {
-            throw MailSweepError.unauthorized
-        }
-        if http.statusCode == 403 {
-            throw MailSweepError.authFailed(
-                "Gmail refused access. Mail permission may not have been granted during sign-in. Remove the account and sign in again, leaving the mail permission ticked.")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw MailSweepError.network("Gmail error \(http.statusCode). \(text.prefix(160))")
-        }
-        return data
     }
 }
 
@@ -239,7 +286,15 @@ enum HeaderParsing {
         let chars = Array(text.utf8)
         var i = 0
         while i < chars.count {
-            if chars[i] == UInt8(ascii: "="), i + 2 < chars.count,
+            // Soft line break: "=" at end of line joins the next line.
+            if chars[i] == UInt8(ascii: "="), i + 1 < chars.count,
+               chars[i + 1] == UInt8(ascii: "\n") {
+                i += 2
+            } else if chars[i] == UInt8(ascii: "="), i + 2 < chars.count,
+                      chars[i + 1] == UInt8(ascii: "\r"),
+                      chars[i + 2] == UInt8(ascii: "\n") {
+                i += 3
+            } else if chars[i] == UInt8(ascii: "="), i + 2 < chars.count,
                let hi = hexValue(chars[i + 1]), let lo = hexValue(chars[i + 2]) {
                 bytes.append(hi * 16 + lo)
                 i += 3

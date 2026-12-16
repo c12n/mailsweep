@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.1</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
+  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.2</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
 </p>
 
-`v1.0.1` · Safety hardening after an external code review: IMAP trash can never permanently delete mail, scam rules now need two independent signals before trashing (legitimate bank, CRA and payment notices are protected), sign-in buttons open the one-time setup guide instead of doing nothing, and token refresh is shared and self-healing.
+`v1.0.2` · Second round of safety hardening after multi-model code review: overlapping scam phrases no longer double-count, Hide My Email forwards and look-alike-sounding real businesses (Hudson's Bay, Applebee's, Seattle Kraken) are protected, Gmail Spam scanning actually returns spam now, dead IMAP sessions reconnect instead of hanging, and every trash call verifies the message belongs to the account. 82-case false-positive test suite passes in the simulator.
 
 ---
 
@@ -38,7 +38,7 @@
 
 **Sideload**
 
-1. Download `MailSweep-1.0.1.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
+1. Download `MailSweep-1.0.2.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
 2. Install it with Feather, AltStore, SideStore, Sideloadly, or your preferred sideloading tool.
 3. Updates are new IPAs from the same releases page; installing one over the old keeps your accounts and settings.
 

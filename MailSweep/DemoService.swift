@@ -17,6 +17,10 @@ final class DemoService: MailService {
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws {
+        guard message.accountID == account.id else {
+            throw MailSweepError.message(
+                "Message belongs to a different account; nothing was moved.")
+        }
         try await Task.sleep(nanoseconds: 120_000_000)
         trashedIDs.insert(message.id)
     }
@@ -225,7 +229,106 @@ enum RulesSelfTest {
         Case(name: "Apple Support", email: "support@apple-verify-login.com",
              subject: "Your account is locked", expectTrash: true),
         Case(name: "Billing", email: "xyz.32.125901@somehost.example.com",
-             subject: "Re: Your invoice", expectTrash: true)
+             subject: "Re: Your invoice", expectTrash: true),
+        // Round 2 review (DeepSeek + Gemini): overlapping phrases,
+        // Hide My Email, look-alike substrings, gibberish domains.
+        Case(name: "TD Bank", email: "alerts@td.com",
+             subject: "Your one-time password is 123456", expectTrash: false),
+        Case(name: "Some Bank", email: "alerts@somebank.example.com",
+             subject: "Your one-time password for sign-in", expectTrash: false),
+        Case(name: "Some Bank", email: "alerts@somebank.example.com",
+             subject: "Storage renewal failed", expectTrash: false),
+        Case(name: "Cloud Co", email: "hello@cloudco.example.com",
+             subject: "Your photos and videos will be deleted tonight",
+             expectTrash: false),
+        Case(name: "Outfitter", email: "news@outfitter.example.com",
+             subject: "Winter roadside kit sale", expectTrash: false),
+        Case(name: "Walmart", email: "offers@walmart.com",
+             subject: "Act now: sale ends within 24 hours", expectTrash: false),
+        Case(name: "Store", email: "offers@somestore.example.com",
+             subject: "Act now: sale ends within 24 hours", expectTrash: false),
+        Case(name: "pCloud", email: "no-reply@pcloud.com",
+             subject: "Cloud storage full: upgrade or delete files",
+             expectTrash: false),
+        Case(name: "Amazon.ca", email: "quiet-river-42@icloud.com",
+             subject: "Your order has shipped", expectTrash: false),
+        Case(name: "PayPal", email: "quiet-river-42@icloud.com",
+             subject: "Receipt for your payment", expectTrash: false),
+        Case(name: "Netflix", email: "quiet-river-42@me.com",
+             subject: "New on Netflix this week", expectTrash: false),
+        Case(name: "Apple", email: "quiet-river-42@icloud.com",
+             subject: "Your receipt from Apple", expectTrash: false),
+        Case(name: "Apple Smith", email: "apple.smith@gmail.com",
+             subject: "Dinner on Saturday?", expectTrash: false),
+        Case(name: "Hudson's Bay", email: "offers@thebay.com",
+             subject: "Re: Your order update", expectTrash: false),
+        Case(name: "Thunder Bay News", email: "news@thunderbay.ca",
+             subject: "Re: Council meeting recap", expectTrash: false),
+        Case(name: "Interactive Brokers", email: "alerts@interactivebrokers.ca",
+             subject: "Interac transfer received", expectTrash: false),
+        Case(name: "Applebee's", email: "offers@applebees.com",
+             subject: "Half-price appetizers tonight", expectTrash: false),
+        Case(name: "Norton Rose Fulbright", email: "news@nortonrosefulbright.com",
+             subject: "Legal update: privacy law", expectTrash: false),
+        Case(name: "Seattle Kraken", email: "tickets@seattlekraken.com",
+             subject: "Your tickets for Friday", expectTrash: false),
+        Case(name: "GitKraken", email: "news@gitkraken.com",
+             subject: "GitKraken 10 is out", expectTrash: false),
+        Case(name: "Chess Club", email: "hello@googlegroups.com",
+             subject: "Re: Friday games", expectTrash: false),
+        Case(name: "Mom", email: "mom@googlemail.com",
+             subject: "Re: Sunday dinner", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal.ca",
+             subject: "You sent a payment", expectTrash: false),
+        Case(name: "Amazon.co.uk", email: "dispatch@amazon.co.uk",
+             subject: "Your order has been dispatched", expectTrash: false),
+        Case(name: "Sobeys", email: "offers@sobeys.ca",
+             subject: "Weekly flyer is here", expectTrash: false),
+        Case(name: "Shop", email: "orders@myshopify.com",
+             subject: "Re: Your order", expectTrash: false),
+        Case(name: "Skyscanner", email: "alerts@skyscanner.com",
+             subject: "Re: Price alert for your flight", expectTrash: false),
+        Case(name: "Gymshark", email: "news@gymshark.com",
+             subject: "New drop is live", expectTrash: false),
+        Case(name: "Chrysler", email: "news@chrysler.com",
+             subject: "Re: Your service appointment", expectTrash: false),
+        Case(name: "Zoom", email: "no-reply@zoom.us",
+             subject: "Re: Meeting recording is ready", expectTrash: false),
+        Case(name: "Rogers", email: "billing@rogers.com",
+             subject: "Payment failed: please update your card",
+             expectTrash: false),
+        Case(name: "Rumble Boxing", email: "studio@rumbleboxing.example.com",
+             subject: "Class schedule this week", expectTrash: false),
+        Case(name: "Rumble Boxing", email: "quiet-river-42@icloud.com",
+             subject: "Class schedule this week", expectTrash: false),
+        Case(name: "Royal Rumble", email: "news@wwe.example.com",
+             subject: "Royal Rumble tickets on sale", expectTrash: false),
+        Case(name: "John Rumble", email: "john.rumble@gmail.com",
+             subject: "Photos from the lake", expectTrash: false),
+        Case(name: "Colegio San Jose", email: "office@colegiosanjose.cl",
+             subject: "Chess tournament on Saturday", expectTrash: false),
+        Case(name: "Scoala Gimnaziala", email: "office@scoala.example.ro",
+             subject: "Daily Operations Report", expectTrash: false),
+        Case(name: "Escola Municipal", email: "office@escola.example.br",
+             subject: "Chess tournament registration", expectTrash: false),
+        // Clear scams must still trash after round 2 hardening.
+        Case(name: "Sun Life", email: "kit@ironharbor.ink",
+             subject: "Your free Medicare kit is ready to claim", expectTrash: true),
+        Case(name: "Apple Support", email: "support@apple-verify-login.com",
+             subject: "Verify your account now", expectTrash: true),
+        Case(name: "PayPal", email: "service@paypa1.com",
+             subject: "Re: Your account", expectTrash: true),
+        Case(name: "Rumble Inc", email: "quiet-river-42@icloud.com",
+             subject: "Rumble reports quarterly results", expectTrash: true),
+        // ChatGPT round: personal-domain randomness and ordinary TLDs.
+        Case(name: "Account", email: "account.123456@gmail.com",
+             subject: "Account locked", expectTrash: false),
+        Case(name: "Billing", email: "billing@company.us",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Billing", email: "billing@company.biz",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Billing", email: "billing@company.pro",
+             subject: "Payment failed", expectTrash: false),
     ]
 
     /// Returns failure descriptions; empty means all passed.
@@ -266,6 +369,36 @@ enum RulesSelfTest {
                     failures.append("Demo legit trashed: \(header.senderDisplay) \(header.subject)")
                 }
             }
+        }
+        // IMAP parser safety: sentinel injection and literal folders.
+        let mark = IMAPConnection.literalMark
+        let craftedSubject = IMAPConnection.sanitizeLiteral(
+            "Claim " + mark + "UID 999" + mark + " now")
+        let fetchLine = "* 7 FETCH (BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {60}\n"
+            + mark + "From: Scammer <x@example.com>\r\nSubject: "
+            + craftedSubject + "\r\n" + mark + " UID 98765)"
+        if let parsed = IMAPConnection.parseFetchLine(fetchLine) {
+            if parsed.uid != 98765 {
+                failures.append("Sentinel injection: UID parsed as \(parsed.uid), expected 98765")
+            }
+        } else {
+            failures.append("Sentinel injection: fetch line failed to parse")
+        }
+        // Lowercase uid from the server.
+        let lowerLine = "* 7 FETCH (uid 4242 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {30}\n"
+            + mark + "From: A <a@example.com>\r\nSubject: Hi\r\n" + mark + ")"
+        if IMAPConnection.parseFetchLine(lowerLine)?.uid != 4242 {
+            failures.append("Lowercase uid not parsed")
+        }
+        // LIST with literal folder name.
+        let listLine = "* LIST (\\HasNoChildren \\Junk) \"/\" {4}\n"
+            + mark + "Junk" + mark
+        if IMAPConnection.parseListLine(listLine)?.name != "Junk" {
+            failures.append("LIST literal folder name not parsed")
+        }
+        // quoted() must strip CR/LF (command injection).
+        if IMAPConnection.quoted("Junk\r\nA99 EXPUNGE").contains("\n") {
+            failures.append("quoted() allowed CRLF injection")
         }
         return failures
     }

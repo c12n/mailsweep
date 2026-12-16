@@ -186,11 +186,12 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
         guard let refreshToken = tokens.refreshToken else {
             throw MailSweepError.authFailed("Session expired. Please sign in again.")
         }
+        // No scope parameter on refresh: Google rejects scope changes
+        // on the refresh_token grant, and the original grant stands.
         let body: [String: String] = [
             "client_id": clientID,
             "refresh_token": refreshToken,
-            "grant_type": "refresh_token",
-            "scope": provider.scope
+            "grant_type": "refresh_token"
         ]
         return try await tokenRequest(provider: provider, body: body, previousRefresh: refreshToken)
     }

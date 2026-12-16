@@ -78,9 +78,17 @@ struct OutlookService: MailService {
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws {
+        guard message.accountID == account.id else {
+            throw MailSweepError.message(
+                "Message belongs to a different account; nothing was moved.")
+        }
         try await OAuthSession.withValidToken(provider: .microsoft, accountID: account.id) { token in
+            // urlPathAllowed leaves "/" unescaped, which would split
+            // the Graph path. Encode everything except unreserved chars.
+            var pathAllowed = CharacterSet.alphanumerics
+            pathAllowed.insert(charactersIn: "-._~")
             let encodedID = message.id.addingPercentEncoding(
-                withAllowedCharacters: .urlPathAllowed) ?? message.id
+                withAllowedCharacters: pathAllowed) ?? message.id
             _ = try await postJSON("\(base)/me/messages/\(encodedID)/move",
                                    token: token,
                                    body: ["destinationId": "deleteditems"])

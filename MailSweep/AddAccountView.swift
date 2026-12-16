@@ -18,6 +18,7 @@ struct AddAccountView: View {
     @State private var isWorking = false
     @State private var errorMessage: String?
     @State private var setupProvider: Provider?
+    @State private var pendingSignInProvider: Provider?
 
     var body: some View {
         NavigationStack {
@@ -45,14 +46,24 @@ struct AddAccountView: View {
                     .padding(18)
                 }
             }
-            .sheet(item: $setupProvider) { setup in
-                AdvancedSetupSheet(provider: setup) {
-                    // Client ID saved: continue straight into sign-in.
+            .sheet(item: $setupProvider, onDismiss: {
+                // Start OAuth only after the sheet has fully dismissed:
+                // ASWebAuthenticationSession.start() racing the dismissal
+                // animation can fail to present.
+                if let pending = pendingSignInProvider {
+                    pendingSignInProvider = nil
                     Task {
+                        // Let the dismissal animation finish.
+                        try? await Task.sleep(nanoseconds: 350_000_000)
                         await connect {
-                            try await state.connectOAuth(provider: setup)
+                            try await state.connectOAuth(provider: pending)
                         }
                     }
+                }
+            }) { setup in
+                AdvancedSetupSheet(provider: setup) {
+                    // Client ID saved: sign-in continues from onDismiss.
+                    pendingSignInProvider = setup
                 }
             }
             .onAppear {

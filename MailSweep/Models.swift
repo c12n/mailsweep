@@ -121,6 +121,9 @@ enum MailSweepError: LocalizedError {
     /// Refresh token rejected (invalid_grant). The user must sign in
     /// again; the message explains why in plain language.
     case reauthRequired(String)
+    /// Raw HTTP status the caller handles itself (for example a Gmail
+    /// message deleted between list and fetch returns 404).
+    case httpStatus(Int)
 
     var errorDescription: String? {
         switch self {
@@ -130,6 +133,7 @@ enum MailSweepError: LocalizedError {
         case .network(let text): return text
         case .unauthorized: return "Sign-in expired. Please sign in again."
         case .reauthRequired(let text): return text
+        case .httpStatus(let code): return "HTTP \(code)"
         }
     }
 }

@@ -62,6 +62,12 @@ actor IMAPConnection {
 
     private func serialized<T>(_ operation: () async throws -> T) async throws -> T {
         await acquireQueue()
+        // A cancelled queued operation must not execute once its turn
+        // comes: the caller has already given up on it.
+        if Task.isCancelled {
+            releaseQueue()
+            throw CancellationError()
+        }
         do {
             let result = try await operation()
             releaseQueue()
@@ -76,10 +82,12 @@ actor IMAPConnection {
 
     func connectAndLogin(user: String, password: String) async throws {
         try await serialized {
-            try await self.connectLocked()
             do {
+                try await self.connectLocked()
                 try await self.loginLocked(user: user, password: password)
             } catch {
+                // Failed greeting or login: never leave a half-open
+                // socket cached for the next attempt.
                 self.disconnectLocked()
                 throw error
             }
@@ -147,7 +155,11 @@ actor IMAPConnection {
             let lines = try await commandLocked(
                 "LOGIN \(Self.quoted(user)) \(Self.quoted(password))")
             for line in lines { absorbCapabilities(from: line) }
-        } catch {
+        } catch let error as MailSweepError {
+            // Transport failures are not credential failures: surface
+            // them as network errors so the session gets evicted and
+            // the user is not told to check a correct password.
+            if case .network = error { throw error }
             throw MailSweepError.authFailed(
                 "Sign-in failed. Check the email address and app password. " +
                 "App passwords are generated in your account security settings, " +
@@ -261,7 +273,7 @@ actor IMAPConnection {
         formatter.dateFormat = "dd-MMM-yyyy"
         let since = formatter.string(
             from: Date().addingTimeInterval(-Double(sinceDays) * 86400))
-        let lines = try await commandLocked("UID SEARCH SINCE \(since)")
+        let lines = try await commandLocked("UID SEARCH UNDELETED SINCE \(since)")
         var uids: [Int] = []
         for line in lines where line.uppercased().hasPrefix("* SEARCH") {
             let parts = line.split(separator: " ").dropFirst(2)
@@ -350,8 +362,9 @@ actor IMAPConnection {
             let gate = ResumeGate()
             let timeout = DispatchWorkItem {
                 conn.cancel()
+                Task { await self.disconnect() }
                 gate.resume(continuation, throwing: MailSweepError.network(
-                    "The mail server stopped responding. Nothing was changed; try Clean again."))
+                    "The mail server stopped responding. The result is uncertain; check your Trash folder before running Clean again."))
             }
             DispatchQueue.global().asyncAfter(
                 deadline: .now() + Self.readTimeout, execute: timeout)
@@ -375,8 +388,9 @@ actor IMAPConnection {
             let gate = ResumeGate()
             let timeout = DispatchWorkItem {
                 conn.cancel()
+                Task { await self.disconnect() }
                 gate.resume(continuation, throwing: MailSweepError.network(
-                    "The mail server stopped responding. Nothing was changed; try Clean again."))
+                    "The mail server stopped responding. The result is uncertain; check your Trash folder before running Clean again."))
             }
             DispatchQueue.global().asyncAfter(
                 deadline: .now() + Self.readTimeout, execute: timeout)
@@ -431,10 +445,24 @@ actor IMAPConnection {
     /// between sentinel markers.
     private func readLogicalLine() async throws -> String {
         var line = try await readLine()
-        while let literalCount = Self.trailingLiteralCount(line) {
+        while true {
+            guard let literalCount = Self.trailingLiteralCount(line) else {
+                // A {...} suffix that is not a sane literal length is a
+                // protocol error, never something to feed Data.prefix.
+                if Self.hasMalformedLiteralMarker(line) {
+                    disconnectLocked()
+                    throw MailSweepError.network(
+                        "The mail server sent a malformed response. The result is uncertain; check your Trash folder before running Clean again.")
+                }
+                break
+            }
             let literal = try await readBytes(literalCount)
-            let literalText = String(data: literal, encoding: .utf8)
+            let rawLiteral = String(data: literal, encoding: .utf8)
                 ?? String(data: literal, encoding: .isoLatin1) ?? ""
+            // A crafted header containing the sentinel character must
+            // not be able to spoof protocol text (for example a fake
+            // UID) when the server emits BODY before UID.
+            let literalText = Self.sanitizeLiteral(rawLiteral)
             line += "\n" + Self.literalMark + literalText + Self.literalMark
             let continuation = try await readLine()
             line += continuation
@@ -442,16 +470,44 @@ actor IMAPConnection {
         return line
     }
 
+    /// Sane upper bound for a header/folder literal. Anything larger is
+    /// a malformed or hostile response.
+    private static let maxLiteralBytes = 5_000_000
+
     private static func trailingLiteralCount(_ line: String) -> Int? {
         guard line.hasSuffix("}"), let open = line.lastIndex(of: "{") else { return nil }
         let digits = line[line.index(after: open)..<line.index(before: line.endIndex)]
-        // {n} or {n+} (literal-plus)
+        // {n} or {n+} (literal-plus). Digits only, bounded: a negative
+        // or huge count must never reach Data.prefix/removeFirst.
         let cleaned = digits.hasSuffix("+") ? digits.dropLast() : digits[...]
-        return Int(cleaned)
+        guard !cleaned.isEmpty, cleaned.allSatisfy({ $0.isNumber }),
+              let count = Int(cleaned), count <= maxLiteralBytes
+        else { return nil }
+        return count
+    }
+
+    private static func hasMalformedLiteralMarker(_ line: String) -> Bool {
+        guard line.hasSuffix("}"), let open = line.lastIndex(of: "{") else { return false }
+        let inside = line[line.index(after: open)..<line.index(before: line.endIndex)]
+        // Only treat it as a literal marker attempt when the content is
+        // short and number-like; subjects ending in braces are text.
+        return inside.count <= 12 &&
+            inside.allSatisfy { $0.isNumber || $0 == "+" || $0 == "-" }
+    }
+
+    /// Removes sentinel characters from literal (header) text so it can
+    /// never be mistaken for protocol text by the parsers.
+    static func sanitizeLiteral(_ text: String) -> String {
+        text.replacingOccurrences(of: literalMark, with: " ")
     }
 
     static func quoted(_ value: String) -> String {
-        let escaped = value
+        // Strip CR/LF first: a folder name or credential containing them
+        // must never inject extra IMAP commands.
+        let cleaned = value
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        let escaped = cleaned
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
         return "\"\(escaped)\""
@@ -465,6 +521,22 @@ actor IMAPConnection {
     static func parseListLine(_ line: String) -> FolderInfo? {
         var flags: [String] = []
         var rest = line
+        // Folder name sent as a literal: it arrives wrapped in sentinel
+        // markers. The literal content is the name; parsing the raw
+        // line would corrupt it.
+        if line.contains(literalMark) {
+            let segments = line.components(separatedBy: literalMark)
+            if let open = line.firstIndex(of: "("),
+               let close = line.firstIndex(of: ")"), open < close {
+                flags = line[line.index(after: open)..<close]
+                    .split(separator: " ").map { String($0) }
+            }
+            let literalName = segments.count > 1
+                ? segments[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            guard !literalName.isEmpty else { return nil }
+            return FolderInfo(name: literalName, flags: flags)
+        }
         if let open = line.firstIndex(of: "("),
            let close = line.firstIndex(of: ")"), open < close {
             flags = line[line.index(after: open)..<close]
@@ -537,10 +609,16 @@ actor IMAPConnection {
         let literalText = stride(from: 1, to: segments.count, by: 2)
             .map { segments[$0] }.joined(separator: "\n")
 
-        guard let uidRange = protocolText.range(of: "UID ") else { return nil }
-        let afterUID = protocolText[uidRange.upperBound...]
-        let uidDigits = afterUID.prefix { $0.isNumber }
-        guard let uid = Int(uidDigits) else { return nil }
+        // Case-insensitive: servers may emit "uid 123". The word
+        // boundary keeps UIDVALIDITY from matching.
+        guard let uidRegex = try? NSRegularExpression(
+                pattern: #"\bUID\s+(\d+)"#, options: [.caseInsensitive]),
+              let match = uidRegex.firstMatch(
+                in: protocolText,
+                range: NSRange(location: 0, length: (protocolText as NSString).length)),
+              let uid = Int((protocolText as NSString)
+                .substring(with: match.range(at: 1)))
+        else { return nil }
 
         var fields: [String: String] = [:]
         var currentKey: String?
@@ -633,6 +711,7 @@ actor IMAPService: MailService {
         var trashFolder: String?
     }
     private var sessions: [UUID: Session] = [:]
+    private var opening: [UUID: Task<Session, Error>] = [:]
 
     init(provider: Provider) {
         switch provider {
@@ -655,8 +734,35 @@ actor IMAPService: MailService {
         sessions = [:]
     }
 
+    /// Drops a cached session after a transport failure so the next
+    /// operation reconnects instead of reusing a dead socket forever.
+    private func evict(accountID: UUID) async {
+        if let session = sessions.removeValue(forKey: accountID) {
+            await session.connection.disconnect()
+        }
+        opening[accountID] = nil
+    }
+
     private func open(account: MailAccount) async throws -> Session {
         if let existing = sessions[account.id] { return existing }
+        // Concurrent first-open shares one connection attempt; actor
+        // reentrancy must not leak or overwrite sockets.
+        if let inFlight = opening[account.id] {
+            return try await inFlight.value
+        }
+        let task = Task<Session, Error> { try await self.openFresh(account: account) }
+        opening[account.id] = task
+        do {
+            let session = try await task.value
+            opening[account.id] = nil
+            return session
+        } catch {
+            opening[account.id] = nil
+            throw error
+        }
+    }
+
+    private func openFresh(account: MailAccount) async throws -> Session {
         let password: String
         switch Keychain.getResult(Keychain.appPasswordKey(accountID: account.id)) {
         case .found(let value):
@@ -676,6 +782,15 @@ actor IMAPService: MailService {
     }
 
     func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
+        do {
+            return try await fetchHeadersInner(account: account, scanDays: scanDays)
+        } catch let error as MailSweepError {
+            if case .network = error { await evict(accountID: account.id) }
+            throw error
+        }
+    }
+
+    private func fetchHeadersInner(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
         var session = try await open(account: account)
         let folders = try await session.connection.listFolders()
         session.trashFolder = Self.pickTrashFolder(folders, provider: account.provider)
@@ -704,6 +819,19 @@ actor IMAPService: MailService {
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws {
+        do {
+            try await trashInner(account: account, message: message)
+        } catch let error as MailSweepError {
+            if case .network = error { await evict(accountID: account.id) }
+            throw error
+        }
+    }
+
+    private func trashInner(account: MailAccount, message: MessageHeader) async throws {
+        guard message.accountID == account.id else {
+            throw MailSweepError.message(
+                "Message belongs to a different account; nothing was moved.")
+        }
         var session = try await open(account: account)
         guard let uid = Int(message.id) else {
             throw MailSweepError.message("Bad message id.")
