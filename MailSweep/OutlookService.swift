@@ -16,7 +16,12 @@ struct OutlookService: MailService {
             var displayName: String?
         }
         let me = try JSONDecoder().decode(Me.self, from: data)
-        let email = me.mail ?? me.userPrincipalName ?? ""
+        let email = (me.mail ?? me.userPrincipalName ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty else {
+            throw MailSweepError.message(
+                "Microsoft did not return an email address for this account.")
+        }
         return (email, me.displayName ?? email)
     }
 
@@ -38,8 +43,15 @@ struct OutlookService: MailService {
                 "&$orderby=receivedDateTime%20desc" +
                 "&$filter=receivedDateTime%20ge%20\(since)"
             var count = 0
+            var seenURLs: Set<String> = []
+            var pages = 0
             while let current = url, count < maxPerFolder {
                 try Task.checkCancellation()
+                pages += 1
+                guard pages <= 20, seenURLs.insert(current).inserted else {
+                    throw MailSweepError.network(
+                        "Outlook kept returning the same page. Nothing was changed; run Clean again.")
+                }
                 let data = try await get(current, token: token)
                 struct Page: Decodable {
                     struct Item: Decodable {

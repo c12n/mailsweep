@@ -415,6 +415,163 @@ enum RulesSelfTest {
              subject: "ACCESS INACTIVE: claim your free spins", expectTrash: true),
         Case(name: "Billing", email: "xyz.32.125901@somehost.example.com",
              subject: "Re: Your invoice", expectTrash: true),
+        // Round 4 review (DeepSeek): exact brand in a subdomain is not
+        // look-alike evidence, brand display name aligned only via
+        // free-mail/Hide My Email is not an automatic keep, throwaway
+        // TLD plus one generic phrase needs a second signal, and a
+        // numeric-suffix noreply OTP sender is legitimate.
+        Case(name: "Stack Exchange", email: "noreply@apple.stackexchange.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Stack Exchange", email: "noreply@apple.stackexchange.com",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Amazon Jobs", email: "recruiting@amazon.jobs",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Amazon Jobs", email: "recruiting@amazon.jobs",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Google", email: "friend@gmail.com",
+             subject: "Lunch on Friday?", expectTrash: false),
+        Case(name: "Apple", email: "quiet-river-42@icloud.com",
+             subject: "Your receipt from Apple", expectTrash: false),
+        Case(name: "Billing", email: "billing@somecompany.xyz",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Support", email: "support@somecompany.top",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Credit Union", email: "noreply.123456@vancity.example.com",
+             subject: "Your one-time password is 923018", expectTrash: false),
+        // Clear scams must still trash after round 4 hardening.
+        Case(name: "Apple Support", email: "support@apple-verify-login.com",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "PayPal", email: "service@secure-paypal.net",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "Google", email: "google.alerts@gmail.com",
+             subject: "Account locked: storage renewal failed, claim your prize",
+             expectTrash: true),
+        Case(name: "Microsoft", email: "microsoft.support@hotmail.com",
+             subject: "Account suspended: claim your prize",
+             expectTrash: true),
+        Case(name: "Apple", email: "quiet-river-42@icloud.com",
+             subject: "Account suspended: claim your prize",
+             expectTrash: true),
+        Case(name: "Cloud Support", email: "alert@zenithdesk.sbs",
+             subject: "Storage blocked: payment failed", expectTrash: true),
+        Case(name: "McAfee Protection", email: "renew@driftwoodlab.sbs",
+             subject: "Your McAfee subscription renewal failed",
+             expectTrash: true),
+        // Round 4 review (Gemini): brand registrable label on any
+        // country TLD is aligned, SaaS tenant subdomains are real,
+        // dictionary-adjacent names are not typosquats, password
+        // verification plus account locked is legit unlock mail.
+        Case(name: "American Express", email: "offers@americanexpress.ca",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Wealthsimple", email: "hello@wealthsimple.ca",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "TD Bank", email: "alerts@tdbank.ca",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Amazon", email: "dispatch@amazon.co.jp",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Amazon", email: "dispatch@amazon.com.au",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Amazon", email: "dispatch@amazon.es",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Amazon", email: "dispatch@amazon.it",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal.com.au",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal.de",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal.fr",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "eBay", email: "ebay@ebay.com.au",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "eBay", email: "ebay@ebay.de",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Google", email: "no-reply@google.co.uk",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Apple", email: "no-reply@apple.co.uk",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Microsoft", email: "account@microsoft.co.uk",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Amex", email: "offers@aexp.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "CAA", email: "news@caasco.com",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "CAA", email: "news@ama.ab.ca",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "CAA", email: "news@bcaa.com",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Wealthsimple Support",
+             email: "support@wealthsimple.zendesk.com",
+             subject: "Re: Your ticket", expectTrash: false),
+        Case(name: "Kraken Support", email: "support@kraken.zendesk.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Apple", email: "no-reply@apple.myworkdayjobs.com",
+             subject: "Application received", expectTrash: false),
+        Case(name: "Apple", email: "no-reply@apple.greenhouse.io",
+             subject: "Application received", expectTrash: false),
+        Case(name: "Netflix", email: "no-reply@netflix.lever.co",
+             subject: "Application received", expectTrash: false),
+        Case(name: "Amazon", email: "no-reply@amazon.icims.com",
+             subject: "Application received", expectTrash: false),
+        Case(name: "QCloud", email: "hello@qcloud.com",
+             subject: "Re: Your order", expectTrash: false),
+        Case(name: "NCloud", email: "hello@ncloud.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "A Cloud Guru", email: "hello@acloud.guru",
+             subject: "Re: Your course", expectTrash: false),
+        Case(name: "E-Cloud", email: "hello@e-cloud.com",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Gorton", email: "news@gorton.com",
+             subject: "Re: Your order", expectTrash: false),
+        Case(name: "Starline", email: "hello@starline.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Raken", email: "hello@raken.com",
+             subject: "Re: Your project", expectTrash: false),
+        Case(name: "Embay", email: "hello@embay.com",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Samex", email: "hello@samex.com",
+             subject: "Re: Your shipment", expectTrash: false),
+        Case(name: "Workdays", email: "hello@workdays.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Some Bank", email: "alerts@somebank.example.com",
+             subject: "Password verification: account locked, enter your code",
+             expectTrash: false),
+        Case(name: "TD Bank", email: "quiet-river-42@icloud.com",
+             subject: "Password verification: account locked, enter your code",
+             expectTrash: false),
+        Case(name: "Support", email: "no-reply.12.3456@helpdesk.example.com",
+             subject: "Re: Your ticket", expectTrash: false),
+        Case(name: "Help", email: "help.12345@company.example.com",
+             subject: "Re: Your request", expectTrash: false),
+        Case(name: "Info", email: "info.12345@company.example.com",
+             subject: "Re: Your request", expectTrash: false),
+        Case(name: "User", email: "user.12345@company.example.com",
+             subject: "Re: Your request", expectTrash: false),
+        Case(name: "Mail", email: "mail.12345@company.example.com",
+             subject: "Re: Your request", expectTrash: false),
+        Case(name: "Shop", email: "shop.12345@company.example.com",
+             subject: "Re: Your order", expectTrash: false),
+        Case(name: "J McFlynn", email: "McFlynn@company.example.com",
+             subject: "Re: Project update", expectTrash: false),
+        Case(name: "J McGlynn", email: "McGlynn@company.example.com",
+             subject: "Re: Project update", expectTrash: false),
+        Case(name: "J McBryde", email: "McBryde@company.example.com",
+             subject: "Re: Project update", expectTrash: false),
+        // Throwaway TLD plus a generic OTP phrase is not enough.
+        Case(name: "Accounting", email: "no-reply@accounting.ink",
+             subject: "Your verification code is 123456",
+             expectTrash: false),
+        Case(name: "Some Business", email: "hello@somebusiness.xyz",
+             subject: "Your one-time password is 123456",
+             expectTrash: false),
+        // Typosquats and throwaway brand registrations still trash.
+        Case(name: "Apple Support", email: "support@appel.com",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "PayPal", email: "service@payapl.com",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "PayPal", email: "service@paypal.xyz",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "Amazon", email: "dispatch@arnazon.com",
+             subject: "Payment failed", expectTrash: true),
     ]
 
     /// Returns failure descriptions; empty means all passed.
@@ -492,6 +649,32 @@ enum RulesSelfTest {
             "TD Bank <alerts@td.com> (alerts)")
         if angleComment.email != "alerts@td.com" {
             failures.append("Angle+comment From misparsed: \(angleComment)")
+        }
+        // Angle brackets or URLs inside a trailing comment must not
+        // hijack the email.
+        let commentURL = HeaderParsing.parseFrom(
+            "alerts@td.com (see https://td.com)")
+        if commentURL.email != "alerts@td.com" {
+            failures.append("Comment URL From misparsed: \(commentURL)")
+        }
+        let commentAngle = HeaderParsing.parseFrom(
+            "TD Bank <alerts@td.com> (reply <no>)")
+        if commentAngle.email != "alerts@td.com" ||
+            commentAngle.name != "TD Bank" {
+            failures.append("Comment angle From misparsed: \(commentAngle)")
+        }
+        // Malformed literal markers: digit-led junk desyncs the
+        // stream and must disconnect; empty or word braces are text.
+        for (line, expected) in [
+            ("* OK ready {123abc}", true),
+            ("* OK ready {9999999999999}", true),
+            ("* OK ready {-5}", true),
+            ("* OK ready {+12}", true),
+            ("* OK ready {}", false),
+            ("* OK ready {hello}", false),
+            ("* OK ready", false)
+        ] where IMAPConnection.hasMalformedLiteralMarker(line) != expected {
+            failures.append("Literal marker check wrong for: \(line)")
         }
         // quoted() must strip CR/LF (command injection).
         if IMAPConnection.quoted("Junk\r\nA99 EXPUNGE").contains("\n") {

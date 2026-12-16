@@ -19,11 +19,18 @@ import Foundation
 /// - Hide My Email forwards keep the real sender's display name on an
 ///   icloud.com/me.com/mac.com alias. A brand display name there is not
 ///   impersonation evidence.
-/// - Look-alike detection works on whole domain labels/segments and
-///   edit distance, never substrings: thebay.com, applebees.com,
-///   interactivebrokers.ca and seattlekraken.com are real businesses.
-/// - A throwaway TLD alone only adds weight. ".us" is not throwaway
-///   (zoom.us). Country TLDs (.cl/.ro/.br) prove nothing by themselves.
+/// - Look-alike detection works on the registrable label and its
+///   hyphen segments only, never subdomains (apple.stackexchange.com
+///   is Stack Exchange, not Apple) and never substrings: thebay.com,
+///   applebees.com, interactivebrokers.ca and seattlekraken.com are
+///   real businesses.
+/// - A throwaway TLD alone only adds weight: with a generic phrase it
+///   needs a second signal (a strong phrase or brand impersonation)
+///   before trashing. ".us" is not throwaway (zoom.us). Country TLDs
+///   (.cl/.ro/.br) prove nothing by themselves.
+/// - A brand display name aligned only through a free-mail or Hide My
+///   Email domain (Google on gmail.com, Apple via icloud.com) is not
+///   an automatic keep: the category rules still run.
 struct RulesEngine {
     var allowlist: Set<String>
 
@@ -62,7 +69,13 @@ struct RulesEngine {
         "cibc.ca", "scotiabank.ca", "paypal.co.uk", "paypal.me",
         "amazon.de", "amazon.fr", "ebay.co.uk", "google.ca",
         "apple.news", "microsoft.ca", "rbcroyalbank.com",
-        "microsoftonline.com", "tdinsurance.com", "aircanada.ca"
+        "microsoftonline.com", "tdinsurance.com", "aircanada.ca",
+        "amazon.jobs", "aexp.com", "caasco.com", "ama.ab.ca",
+        "bcaa.com",
+        // SaaS tenant hosts: brand tenants send from subdomains of
+        // these (wealthsimple.zendesk.com, apple.myworkdayjobs.com).
+        "zendesk.com", "myworkdayjobs.com", "greenhouse.io",
+        "lever.co", "icims.com"
     ]
 
     /// Personal/free-mail domains. Mail from these is protected: a keyword
@@ -97,10 +110,10 @@ struct RulesEngine {
     // whole words/phrases only.
     private static let brands: [(name: String, domains: [String])] = [
         ("sobeys", ["sobeys.com", "sobeys.ca"]),
-        ("caa", ["caa.ca"]),
+        ("caa", ["caa.ca", "caasco.com", "ama.ab.ca", "bcaa.com"]),
         ("sun life", ["sunlife.ca", "sunlife.com"]),
         ("amazon", ["amazon.ca", "amazon.com", "amazon.co.uk", "amazonaws.com",
-                    "amazon.de", "amazon.fr"]),
+                    "amazon.de", "amazon.fr", "amazon.jobs"]),
         ("apple", ["apple.com", "apple.ca", "icloud.com", "me.com", "mac.com",
                    "apple.news"]),
         ("icloud", ["apple.com", "icloud.com", "me.com", "mac.com"]),
@@ -130,8 +143,8 @@ struct RulesEngine {
         ("linkedin", ["linkedin.com"]),
         ("patreon", ["patreon.com"]),
         ("workday", ["workday.com", "myworkday.com"]),
-        ("american express", ["americanexpress.com"]),
-        ("amex", ["americanexpress.com"]),
+        ("american express", ["americanexpress.com", "aexp.com"]),
+        ("amex", ["americanexpress.com", "aexp.com"]),
         ("ebay", ["ebay.ca", "ebay.com", "ebay.co.uk", "thebay.com", "thunderbay.ca"]),
         ("koho", ["koho.ca"]),
         ("pc financial", ["pcfinancial.ca"]),
@@ -154,7 +167,7 @@ struct RulesEngine {
         "paypal.co.uk", "paypal.me", "amazon.de", "amazon.fr",
         "ebay.co.uk", "google.ca", "apple.news", "microsoft.ca",
         "rbcroyalbank.com", "microsoftonline.com", "tdinsurance.com",
-        "aircanada.ca"
+        "aircanada.ca", "amazon.jobs"
     ]
 
     func classify(_ message: MessageHeader) -> Verdict {
@@ -217,6 +230,13 @@ struct RulesEngine {
         // people have addresses like account.123456@gmail.com.
         let randomSignal = randomLocal && !isPersonal && !isHideMyEmail
         let suspiciousSender = throwaway || randomSignal || gibberishDomain || lookalike
+        // Fabricated-sender signals other than the TLD. A throwaway TLD
+        // on its own is the weakest signal: real businesses use .xyz
+        // and .top, so throwaway plus one generic phrase ("payment
+        // failed") is borderline, not trash. It needs a second
+        // independent signal: a strong scam phrase, brand
+        // impersonation, or one of these fabricated-sender signals.
+        let fabricatedSender = randomSignal || gibberishDomain || lookalike
         // Strong fabricated-sender signal: a highly random local part
         // (xyz.32.125901, mixed-case gibberish) or a look-alike domain.
         // Ordinary random-looking locals (ticket.123456, JSchmidt) are
@@ -243,12 +263,25 @@ struct RulesEngine {
         var impersonation: (brand: String, aligned: Bool)?
         var brandMention: String?
         for brand in Self.brands {
+            // Aligned: a known brand domain, or the registrable label
+            // is exactly the brand on any country/second-level TLD
+            // (americanexpress.ca, wealthsimple.ca, amazon.co.jp,
+            // paypal.com.au). A throwaway TLD is the exception:
+            // paypal.xyz is a scam registration, not PayPal.
+            let brandSquashed = brand.name.filter { $0.isLetter || $0.isNumber }
             let aligned = brand.domains.contains {
                 domain == $0 || domain.hasSuffix("." + $0)
-            }
+            } || (!throwaway &&
+                  Self.registrableLabel(domain) == brandSquashed)
             if Self.nameIsEssentiallyBrand(normalizedName, brand: brand.name) {
-                if aligned { return .keep }
-                if !isHideMyEmail {
+                // Aligned through a real brand domain: never touched.
+                // Aligned only through free-mail or Hide My Email
+                // (Google on gmail.com, Microsoft on hotmail.com, Apple
+                // via icloud.com) is not proof of anything: skip the
+                // impersonation charge, but let the category rules
+                // below judge the subject like any other mail.
+                if aligned && !isPersonal && !isHideMyEmail { return .keep }
+                if !aligned && !isHideMyEmail {
                     impersonation = (brand.name, aligned)
                 }
                 break
@@ -266,13 +299,20 @@ struct RulesEngine {
         // 3. Category keyword rules. Name and subject are checked
         //    separately (a phrase must not span the field boundary),
         //    phrases are deduplicated and overlaps count once.
-        //    Trash needs: a suspicious sender with any hit, OR a strong
-        //    scam phrase plus a second distinct signal (a hit in a
-        //    different category, or brand impersonation). Two generic
-        //    phrases, or one generic phrase, never trash alone.
+        //    Trash needs: a fabricated sender with any hit, a throwaway
+        //    TLD with a strong phrase or impersonation, OR a strong
+        //    scam phrase plus a second distinct signal (a strong hit
+        //    in a different category, or brand impersonation). Two
+        //    generic phrases, or one generic phrase, never trash alone,
+        //    and a throwaway TLD plus one generic phrase is borderline:
+        //    a real .xyz business saying "payment failed" is kept.
         let hits = Self.categoryHits(name: name, subject: subject)
         if let first = hits.first {
-            if suspiciousSender {
+            if fabricatedSender {
+                return .trash(category: first.category, reason: first.reason)
+            }
+            if throwaway && (hits.contains(where: { $0.strong }) ||
+                             impersonation != nil) {
                 return .trash(category: first.category, reason: first.reason)
             }
             let strongHits = hits.filter { $0.strong }
@@ -432,7 +472,8 @@ struct RulesEngine {
         "shipment", "tracking", "support", "billing", "account",
         "customer", "service", "notification", "notifications",
         "alert", "alerts", "noreply", "no-reply", "donotreply",
-        "booking", "reservation", "confirmation", "reference", "ref"
+        "booking", "reservation", "confirmation", "reference", "ref",
+        "help", "info", "user", "mail", "shop"
     ]
 
     /// Random-string local parts like "xyz.32.125901" or "lPVKfYLf".
@@ -472,10 +513,13 @@ struct RulesEngine {
             // case.0012345 style single transactional group is handled
             // in looksRandom; two numeric groups is the scam pattern,
             // unless a transactional word leads (ticket.12.3456).
-            let lead = value.prefix { $0.isLetter }
+            let lead = value.prefix { $0.isLetter || $0 == "-" }
+                .filter { $0.isLetter }
             if !transactionalPrefixes.contains(String(lead)) { return true }
             return false
         }
+        // Mc/Mac surnames (McFlynn, McGlynn, McBryde) are names.
+        if local.hasPrefix("Mc") || local.hasPrefix("Mac") { return false }
         let letters = value.filter { $0.isLetter }
         let hasUpper = local.contains { $0.isUppercase }
         let hasLower = local.contains { $0.isLowercase }
@@ -552,26 +596,25 @@ struct RulesEngine {
         "scotia", "royal", "canada", "sobey", "aeroplane"
     ]
 
-    /// Look-alike domain. Two tests:
-    /// - Exact brand as a whole label or hyphen segment anywhere
-    ///   ("apple-verify-login.com", "paypal.secure-login.net").
-    /// - Edit distance 1, but ONLY on the registrable label, never on
-    ///   subdomains (cloud.oracle.com and apply.greenhouse.io are
-    ///   real), never for dictionary words, and only for typosquat
-    ///   style edits: digit/homoglyph substitution (paypa1, amaz0n),
-    ///   adjacent transposition (appel, payapl), or a substitution /
-    ///   insertion / deletion producing a non-word.
+    /// Look-alike domain. Both tests run ONLY on the registrable
+    /// label and its hyphen segments, never on subdomains: whoever
+    /// owns stackexchange.com can create apple.stackexchange.com, and
+    /// that is Stack Exchange mail, not Apple impersonation. Real
+    /// brand subdomains of other owners (cloud.oracle.com,
+    /// apply.greenhouse.io) are likewise safe.
+    /// - Exact brand as the registrable label or a hyphen segment of
+    ///   it ("apple-verify-login.com", "secure-paypal.net").
+    /// - Edit distance 1 on the registrable label, never for
+    ///   dictionary words, and only for typosquat style edits:
+    ///   digit/homoglyph substitution (paypa1, amaz0n), adjacent
+    ///   transposition (appel, payapl), or a substitution / insertion
+    ///   / deletion producing a non-word.
     /// Substring containment never counts: thebay.com, applebees.com,
     /// interactivebrokers.ca and seattlekraken.com are safe.
     static func isLookalikeDomain(_ domain: String) -> Bool {
         if isKnownLegitBrandDomain(domain) { return false }
         let labels = domain.split(separator: ".").map(String.init)
         guard labels.count >= 2 else { return false }
-        var segments: [String] = []
-        for label in labels.dropLast() {
-            segments.append(label)
-            segments.append(contentsOf: label.split(separator: "-").map(String.init))
-        }
         let registrable = registrableLabel(domain) ?? ""
         let registrableSegments = [registrable] +
             registrable.split(separator: "-").map(String.init)
@@ -582,16 +625,20 @@ struct RulesEngine {
                 domain == $0 || domain.hasSuffix("." + $0)
             }
             if aligned { continue }
-            for segment in segments {
+            // Registrable label exactly the brand on a normal TLD is
+            // the brand's own country domain (wealthsimple.ca,
+            // amazon.co.jp), never look-alike. On a throwaway TLD
+            // (paypal.xyz) it is a scam registration.
+            let throwaway = throwawayTLDs.contains { domain.hasSuffix($0) }
+            if registrable == brandSquashed && !throwaway { continue }
+            for segment in registrableSegments {
                 let clean = segment.filter { $0.isLetter || $0.isNumber }
                 if clean == brandSquashed { return true }
             }
             for segment in registrableSegments {
                 let clean = segment.filter { $0.isLetter || $0.isNumber }
                 guard clean.count >= 5,
-                      abs(clean.count - brandSquashed.count) <= 1,
-                      !dictionaryWords.contains(clean),
-                      editDistance(clean, brandSquashed) == 1
+                      !dictionaryWords.contains(clean)
                 else { continue }
                 if isTyposquatEdit(clean, brandSquashed) { return true }
             }
@@ -599,43 +646,45 @@ struct RulesEngine {
         return false
     }
 
-    /// True for typosquat-style single edits: a digit standing in for
-    /// a letter, an adjacent transposition, or any single edit whose
-    /// result is not a dictionary word (checked by the caller).
+    /// True only for typosquat-style edits that no real business
+    /// name makes: a digit standing in for a letter (paypa1, app1e,
+    /// amaz0n, g00gle), an adjacent transposition (appel, payapl;
+    /// Levenshtein distance 2, so it is checked directly, not via an
+    /// edit-distance gate), or a homoglyph swap (arnazon for amazon,
+    /// vv for w, cl for d). Plain letter substitution, insertion or
+    /// deletion is NOT enough: qcloud, gorton, starline, raken,
+    /// embay, samex and workdays are plausible real names.
     private static func isTyposquatEdit(_ candidate: String,
                                        _ brand: String) -> Bool {
-        if candidate.contains(where: { $0.isNumber }) { return true }
+        // Digit-for-letter substitution must reconstruct the brand.
+        if candidate.contains(where: { $0.isNumber }) {
+            let digitLetters: [Character: Character] = [
+                "0": "o", "1": "l", "3": "e", "4": "a",
+                "5": "s", "7": "t", "8": "b"
+            ]
+            let reconstructed = String(candidate.map {
+                digitLetters[$0] ?? $0
+            })
+            if reconstructed == brand { return true }
+            // 1 also stands in for i.
+            if String(candidate.map { $0 == "1" ? "i" : (digitLetters[$0] ?? $0) }) == brand {
+                return true
+            }
+            return false
+        }
+        // Homoglyph swaps.
+        for (fake, real) in [("rn", "m"), ("vv", "w"), ("cl", "d")] {
+            if candidate.replacingOccurrences(of: fake, with: real) == brand {
+                return true
+            }
+        }
+        // Adjacent transposition.
         let a = Array(candidate), b = Array(brand)
-        if a.count == b.count {
-            let diffs = (0..<a.count).filter { a[$0] != b[$0] }
-            if diffs.count == 2 {
-                // Adjacent transposition, e.g. appel / payapl.
-                let i = diffs[0], j = diffs[1]
-                return j == i + 1 && a[i] == b[j] && a[j] == b[i]
-            }
-            // Single substitution producing a non-word: microsofy.
-            return diffs.count == 1
-        }
-        // Insertion/deletion producing a non-word: iclouds, paypa.
-        return true
-    }
-
-    private static func editDistance(_ a: String, _ b: String) -> Int {
-        let aChars = Array(a), bChars = Array(b)
-        if aChars.isEmpty { return bChars.count }
-        if bChars.isEmpty { return aChars.count }
-        var previous = Array(0...bChars.count)
-        for i in 1...aChars.count {
-            var current = [i] + Array(repeating: 0, count: bChars.count)
-            for j in 1...bChars.count {
-                current[j] = min(
-                    previous[j] + 1,
-                    current[j - 1] + 1,
-                    previous[j - 1] + (aChars[i - 1] == bChars[j - 1] ? 0 : 1))
-            }
-            previous = current
-        }
-        return previous[bChars.count]
+        guard a.count == b.count else { return false }
+        let diffs = (0..<a.count).filter { a[$0] != b[$0] }
+        guard diffs.count == 2 else { return false }
+        let i = diffs[0], j = diffs[1]
+        return j == i + 1 && a[i] == b[j] && a[j] == b[i]
     }
 
     private struct Hit {
@@ -685,9 +734,10 @@ struct RulesEngine {
              ["roadside kit", "holiday match", "you've won",
               "you have won"],
              "Fake prize or kit", "Fake prize or free-kit offer"),
-            (["password verification"],
-             ["one-time password", "verification code",
-              "your otp", "otp code", "activation code"],
+            ([],
+             ["password verification", "one-time password",
+              "verification code", "your otp", "otp code",
+              "activation code"],
              "Fake verification code", "Fake OTP or password code"),
             (["honeyboost", "viagra", "cialis", "weight loss gummies",
               "pharmacy discount", "male enhancement"],

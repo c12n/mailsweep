@@ -510,17 +510,19 @@ actor IMAPConnection {
         return count
     }
 
-    private static func hasMalformedLiteralMarker(_ line: String) -> Bool {
+    static func hasMalformedLiteralMarker(_ line: String) -> Bool {
         guard line.hasSuffix("}"), let open = line.lastIndex(of: "{") else { return false }
         let inside = line[line.index(after: open)..<line.index(before: line.endIndex)]
         // Empty braces are ordinary text (a subject ending in {}),
-        // never a disconnect. Any non-empty number-like content that
-        // trailingLiteralCount rejected (13+ digits, over the size
-        // cap, negative) is a literal we cannot honor: treating it as
-        // text would desync the stream, so it is malformed at any
-        // length.
-        guard !inside.isEmpty else { return false }
-        return inside.allSatisfy { $0.isNumber || $0 == "+" || $0 == "-" }
+        // never a disconnect, and so is brace text that does not look
+        // like a literal length ({hello}). But anything that starts
+        // like a literal length (digit, + or -) and was rejected by
+        // trailingLiteralCount is a literal we cannot honor: 13+
+        // digits, over the size cap, negative, or digit-led junk like
+        // {123abc}. Treating it as text would leave literal bytes in
+        // the stream and desync every following command.
+        guard let first = inside.first else { return false }
+        return first.isNumber || first == "+" || first == "-"
     }
 
     /// Removes sentinel characters from literal (header) text so it can

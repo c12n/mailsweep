@@ -28,12 +28,16 @@ final class AppState: ObservableObject {
             // One-time merge of new safety defaults on upgrade, so an
             // allowlist saved by an older version gains newly protected
             // domains. User removals after this merge stick.
-            if defaults.bool(forKey: "allowlistMerged103") {
+            if defaults.bool(forKey: "allowlistMerged104") {
                 allowlist = saved
             } else {
                 allowlist = Array(Set(saved).union(RulesEngine.defaultAllowlist)).sorted()
-                defaults.set(true, forKey: "allowlistMerged103")
+                defaults.set(true, forKey: "allowlistMerged104")
             }
+        } else {
+            // Fresh install already has current defaults; mark the
+            // merge done so later user removals stick.
+            defaults.set(true, forKey: "allowlistMerged104")
         }
         loadAccounts()
         loadActivity()
@@ -76,34 +80,73 @@ final class AppState: ObservableObject {
                 "Could not save the sign-in to Keychain. Unlock your iPhone and try again.")
         }
         do {
-            let email: String
-            let displayName: String
-            if provider == .gmail {
-                email = try await Self.retryOnce {
-                    try await GmailService().profileEmail(accessToken: tokens.accessToken)
-                }
-                displayName = email
-            } else {
-                let profile = try await Self.retryOnce {
-                    try await OutlookService().profileEmail(accessToken: tokens.accessToken)
-                }
-                email = profile.email
-                displayName = profile.name
-            }
+            let profile = try await Self.fetchProfile(
+                provider: provider, oauthProvider: oauthProvider,
+                accountID: account.id)
             if accounts.contains(where: {
-                $0.provider == provider && $0.email.lowercased() == email.lowercased()
+                $0.provider == provider &&
+                $0.email.lowercased() == profile.email.lowercased()
             }) {
                 OAuthTokens.delete(accountID: account.id)
-                throw MailSweepError.message("\(email) is already linked.")
+                throw MailSweepError.message("\(profile.email) is already linked.")
             }
-            account.email = email
-            account.displayName = displayName
-        } catch {
-            OAuthTokens.delete(accountID: account.id)
-            throw error
+            account.email = profile.email
+            account.displayName = profile.name
+        } catch let error as MailSweepError {
+            if case .message(let text) = error, text.contains("already linked") {
+                throw error
+            }
+            // Profile fetch failed after a completed sign-in: keep the
+            // saved tokens and a placeholder account flagged
+            // needsProfile. It completes automatically before the
+            // next Clean, with no re-sign-in.
+            account.displayName = "Finishing sign-in"
+            account.needsProfile = true
+            accounts.append(account)
+            saveAccounts()
+            throw MailSweepError.message(
+                "Signed in, but fetching your profile failed. Your sign-in is saved; MailSweep will finish setup automatically before the next Clean.")
         }
         accounts.append(account)
         saveAccounts()
+    }
+
+    /// Profile fetch with one transient retry; withValidToken
+    /// refreshes the token once on a 401.
+    private static func fetchProfile(provider: Provider,
+                                     oauthProvider: OAuthProvider,
+                                     accountID: UUID) async throws
+        -> (email: String, name: String) {
+        try await retryOnce {
+            try await OAuthSession.withValidToken(
+                provider: oauthProvider, accountID: accountID) { token in
+                if provider == .gmail {
+                    let email = try await GmailService()
+                        .profileEmail(accessToken: token)
+                    return (email, email)
+                }
+                return try await OutlookService()
+                    .profileEmail(accessToken: token)
+            }
+        }
+    }
+
+    /// Completes placeholder accounts whose profile fetch failed at
+    /// sign-in time, using the saved tokens.
+    func completePendingProfiles() async {
+        for index in accounts.indices where accounts[index].needsProfile == true {
+            let account = accounts[index]
+            let oauthProvider: OAuthProvider =
+                account.provider == .gmail ? .google : .microsoft
+            if let profile = try? await Self.fetchProfile(
+                provider: account.provider, oauthProvider: oauthProvider,
+                accountID: account.id) {
+                accounts[index].email = profile.email
+                accounts[index].displayName = profile.name
+                accounts[index].needsProfile = nil
+                saveAccounts()
+            }
+        }
     }
 
     /// One retry for transient profile-fetch failures right after a
@@ -120,7 +163,7 @@ final class AppState: ObservableObject {
     /// Alternative flow: email + app password over IMAP (Gmail and iCloud).
     func connectIMAP(provider: Provider, email: String, appPassword: String) async throws {
         let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedPassword = appPassword.replacingOccurrences(of: " ", with: "")
+        let trimmedPassword = appPassword.filter { !$0.isWhitespace }
         guard trimmedEmail.contains("@"), !trimmedPassword.isEmpty else {
             throw MailSweepError.message("Enter your email address and an app password.")
         }
@@ -189,6 +232,7 @@ final class AppState: ObservableObject {
             cleaningStatus = ""
         }
 
+        await completePendingProfiles()
         let engine = RulesEngine(allowlist: Set(allowlist.map { $0.lowercased() }))
         var run = CleanRun()
 
@@ -198,6 +242,11 @@ final class AppState: ObservableObject {
             var result = AccountCleanResult(accountEmail: account.email,
                                             providerRaw: account.provider.rawValue)
             let service = service(for: account)
+            if account.needsProfile == true {
+                result.error = "Sign-in saved, profile setup still pending. Check your connection and run Clean again."
+                run.results.append(result)
+                continue
+            }
             do {
                 let headers = try await service.fetchHeaders(account: account, scanDays: scanDays)
                 result.scanned = headers.count
@@ -236,11 +285,24 @@ final class AppState: ObservableObject {
                                     stopReason = "Connection problems: " +
                                         (error.errorDescription ?? "network error.")
                                 }
+                            case .message, .notConfigured:
+                                // Folder problems (missing Trash,
+                                // UIDVALIDITY changed) fail every
+                                // remaining message the same way.
+                                stopReason = error.errorDescription
                             default:
-                                break
+                                if stopReason == nil {
+                                    stopReason = error.errorDescription
+                                }
                             }
+                        } catch is CancellationError {
+                            trashFailures += 1
+                            stopReason = "Clean was cancelled."
                         } catch {
                             trashFailures += 1
+                            if stopReason == nil {
+                                stopReason = error.localizedDescription
+                            }
                         }
                     case .borderline(let reason):
                         result.borderline.append(ResultItem(
@@ -262,6 +324,8 @@ final class AppState: ObservableObject {
                     accounts[index].lastCleanedAt = Date()
                     accounts[index].lastTrashedCount = result.trashed.count
                 }
+            } catch is CancellationError {
+                result.error = "Clean was cancelled."
             } catch {
                 result.error = error.localizedDescription
             }

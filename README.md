@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.3</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
+  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.4</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
 </p>
 
-`v1.0.3` · Third round of safety hardening after multi-model code review: look-alike detection no longer flags ordinary words (cloud, apply, switch) or real regional bank and brand domains, legitimate unlock and verification-code mail is protected, transactional senders (ticket.123456) and comment-style From headers parse correctly, rate limits back off safely, and sign-in tokens save before the profile fetch. The false-positive test suite passes in the simulator on iOS 27.
+`v1.0.4` · Fourth round of safety hardening after multi-model code review: a brand name in a subdomain (apple.stackexchange.com) is no longer look-alike evidence, a brand display name on free-mail or Hide My Email no longer skips the scam rules, a throwaway domain plus one ordinary billing phrase needs a second signal before trashing, and malformed IMAP literal markers disconnect instead of desyncing. The false-positive test suite passes in the simulator on iOS 27.
 
 ---
 
@@ -38,7 +38,7 @@
 
 **Sideload**
 
-1. Download `MailSweep-1.0.3.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
+1. Download `MailSweep-1.0.4.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
 2. Install it with Feather, AltStore, SideStore, Sideloadly, or your preferred sideloading tool.
 3. Updates are new IPAs from the same releases page; installing one over the old keeps your accounts and settings.
 

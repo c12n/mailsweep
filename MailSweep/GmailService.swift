@@ -52,7 +52,23 @@ struct GmailService: MailService {
                                 includeSpamTrash: Bool) async throws -> [String] {
         var ids: [String] = []
         var pageToken: String?
+        var seenTokens: Set<String> = []
+        var pages = 0
         repeat {
+            try Task.checkCancellation()
+            pages += 1
+            // A repeated cursor or endless empty pages must not loop
+            // forever: cap pages and require progress.
+            guard pages <= 20 else {
+                throw MailSweepError.network(
+                    "Gmail kept returning more pages without finishing. Nothing was changed; run Clean again.")
+            }
+            if let pageToken = pageToken {
+                guard seenTokens.insert(pageToken).inserted else {
+                    throw MailSweepError.network(
+                        "Gmail returned the same page twice. Nothing was changed; run Clean again.")
+                }
+            }
             var components = URLComponents(string: "\(base)/messages")!
             components.queryItems = [
                 URLQueryItem(name: "q", value: query),
@@ -180,7 +196,8 @@ struct GmailService: MailService {
                 (http.statusCode == 403 &&
                  (bodyText.contains("rateLimitExceeded") ||
                   bodyText.contains("userRateLimitExceeded") ||
-                  bodyText.contains("quotaExceeded")))
+                  bodyText.contains("quotaExceeded") ||
+                  bodyText.contains("dailyLimitExceeded")))
             if rateLimited {
                 if attempt <= 3 {
                     // Retry-After is server-controlled input: a
@@ -229,13 +246,16 @@ enum HeaderParsing {
     /// "td.com (td bank)" as a domain bypassed the allowlist.
     static func parseFrom(_ raw: String) -> (name: String, email: String) {
         let decoded = decodeMIME(raw).trimmingCharacters(in: .whitespaces)
-        if let open = decoded.lastIndex(of: "<"),
-           let close = decoded[open...].firstIndex(of: ">") {
-            let email = String(decoded[decoded.index(after: open)..<close])
+        // Strip comments BEFORE angle-bracket extraction: a trailing
+        // comment containing <...> ("TD Bank <alerts@td.com> (reply
+        // <no>)") or a URL must never hijack the email.
+        let stripped = stripComments(decoded)
+        if let open = stripped.firstIndex(of: "<"),
+           let close = stripped[open...].firstIndex(of: ">") {
+            let email = String(stripped[stripped.index(after: open)..<close])
                 .trimmingCharacters(in: .whitespaces)
-            var name = String(decoded[..<open]).trimmingCharacters(in: .whitespaces)
-            name = stripComments(name)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+            var name = String(stripped[..<open]).trimmingCharacters(in: .whitespaces)
+            name = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
             if name.isEmpty { name = commentText(decoded) ?? "" }
             return (name, email)
         }
@@ -264,6 +284,7 @@ enum HeaderParsing {
         var result = ""
         var depth = 0
         var escaped = false
+        var inQuotes = false
         for char in text {
             if escaped {
                 if depth == 0 { result.append(char) }
@@ -273,6 +294,15 @@ enum HeaderParsing {
             if char == "\\" {
                 escaped = true
                 if depth == 0 { result.append(char) }
+                continue
+            }
+            if char == "\"" && depth == 0 {
+                inQuotes.toggle()
+                result.append(char)
+                continue
+            }
+            if inQuotes {
+                result.append(char)
                 continue
             }
             if char == "(" {

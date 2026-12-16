@@ -48,6 +48,10 @@ struct MailAccount: Identifiable, Codable, Hashable {
     var addedAt: Date = Date()
     var lastCleanedAt: Date?
     var lastTrashedCount: Int?
+    /// Sign-in completed and tokens are saved, but the profile fetch
+    /// has not succeeded yet. Completed automatically before Clean;
+    /// no re-sign-in needed.
+    var needsProfile: Bool? = nil
 
     var isDemo: Bool { provider == .demo || authMethod == .demo }
 }
