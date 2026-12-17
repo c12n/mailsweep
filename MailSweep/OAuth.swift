@@ -226,7 +226,10 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
         case .missing:
             throw MailSweepError.authFailed("Not signed in. Remove the account and sign in again.")
         case .keychainUnavailable:
-            throw MailSweepError.authFailed("Keychain is locked. Unlock your iPhone and try again.")
+            // Non-destructive: sign-in is saved, just unreadable
+            // while locked. Must never delete a placeholder.
+            throw MailSweepError.keychainUnavailable(
+                "Keychain is locked. Unlock your iPhone and try again.")
         }
         if !forceRefresh && !tokens.isExpired {
             return tokens.accessToken
@@ -264,7 +267,17 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
             .joined(separator: "&")
             .data(using: .utf8)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError {
+            if error.code == .cancelled || Task.isCancelled {
+                throw CancellationError()
+            }
+            throw MailSweepError.network(
+                "Sign-in service connection problem: \(error.localizedDescription)")
+        }
         guard let http = response as? HTTPURLResponse else {
             throw MailSweepError.network("No response from the sign-in service.")
         }
@@ -284,7 +297,24 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
                 throw MailSweepError.reauthRequired(detail)
             }
             let text = String(data: data, encoding: .utf8) ?? ""
-            throw MailSweepError.authFailed("Token request failed (\(http.statusCode)). \(text.prefix(200))")
+            // Transient failures must not be authFailed: callers
+            // delete placeholders/tokens on authFailed, which
+            // destroyed valid sign-ins on a 429/5xx blip. Only
+            // explicit 400/401/403 credential refusals are auth.
+            if http.statusCode == 429 {
+                throw MailSweepError.rateLimited(
+                    "Sign-in service rate limit reached. Wait a few minutes and run Clean again.")
+            }
+            if (500..<600).contains(http.statusCode) {
+                throw MailSweepError.network(
+                    "Sign-in service temporarily unavailable (error \(http.statusCode)). Run Clean again in a few minutes.")
+            }
+            if [400, 401, 403].contains(http.statusCode) {
+                throw MailSweepError.authFailed(
+                    "Token request failed (\(http.statusCode)). \(text.prefix(200))")
+            }
+            throw MailSweepError.network(
+                "Token request failed (\(http.statusCode)). \(text.prefix(200))")
         }
         struct TokenResponse: Decodable {
             var access_token: String
@@ -292,7 +322,13 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
             var expires_in: Double?
             var scope: String?
         }
-        let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
+        let decoded: TokenResponse
+        do {
+            decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
+        } catch {
+            throw MailSweepError.network(
+                "Sign-in service sent an unreadable response. Run Clean again.")
+        }
         // Verify mail access was actually granted. If the user unticked
         // it on the consent screen, fail here with a clear message
         // instead of mysterious API errors later. Some providers omit
@@ -360,7 +396,7 @@ actor TokenRefresher {
                 // refresh token would be reused next time, so surface
                 // the failure instead of pretending all is well.
                 guard refreshed.save(accountID: accountID) else {
-                    throw MailSweepError.authFailed(
+                    throw MailSweepError.keychainUnavailable(
                         "Could not save the refreshed sign-in to Keychain. Unlock your iPhone and try again.")
                 }
                 return refreshed

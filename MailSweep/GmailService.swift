@@ -6,7 +6,17 @@ struct GmailService: MailService {
     private let maxPerFolder = 500
 
     func profileEmail(accessToken: String) async throws -> String {
-        let data = try await get("\(base)/profile", token: accessToken)
+        let data: Data
+        do {
+            data = try await get("\(base)/profile", token: accessToken)
+        } catch MailSweepError.httpStatus(404) {
+            // Not a deleted message: a profile 404 is a service
+            // problem. Map to network so it is descriptive and
+            // counts toward cleanAll's stop-after-3 rule instead
+            // of surfacing as raw "HTTP 404".
+            throw MailSweepError.network(
+                "Gmail profile was not found (error 404). Check the connection and run Clean again.")
+        }
         struct Profile: Decodable { var emailAddress: String }
         return try JSONDecoder().decode(Profile.self, from: data).emailAddress
     }
@@ -85,7 +95,13 @@ struct GmailService: MailService {
             guard let listURL = components.url else {
                 throw MailSweepError.message("Bad Gmail URL.")
             }
-            let data = try await get(listURL.absoluteString, token: token)
+            let data: Data
+            do {
+                data = try await get(listURL.absoluteString, token: token)
+            } catch MailSweepError.httpStatus(404) {
+                throw MailSweepError.network(
+                    "Gmail message list was not found (error 404). Check the connection and run Clean again.")
+            }
             struct ListResponse: Decodable {
                 struct Ref: Decodable { var id: String }
                 var messages: [Ref]?

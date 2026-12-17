@@ -73,6 +73,16 @@ actor IMAPConnection {
             releaseQueue()
             return result
         } catch {
+            // Cancellation mid-command poisons the wire: unread
+            // response lines stay buffered and the next command
+            // would read them as its own, yielding wrong UIDs.
+            // Tear the socket down before releasing the queue so
+            // the next operation reconnects clean. (Queued-but-
+            // never-started cancellation above does not touch the
+            // connection: its buffer is still clean.)
+            if error is CancellationError {
+                disconnectLocked()
+            }
             releaseQueue()
             throw error
         }
@@ -170,6 +180,10 @@ actor IMAPConnection {
     }
 
     private func loginLocked(user: String, password: String) async throws {
+        guard Self.isQuotableASCII(user), Self.isQuotableASCII(password) else {
+            throw MailSweepError.message(
+                "The email address or app password contains non-ASCII characters, which this IMAP sign-in cannot send. Generate a fresh app password (letters and digits only) and try again.")
+        }
         do {
             let lines = try await commandLocked(
                 "LOGIN \(Self.quoted(user)) \(Self.quoted(password))")
@@ -286,6 +300,10 @@ actor IMAPConnection {
     }
 
     private func selectLocked(folder: String) async throws -> Int? {
+        guard Self.isQuotableASCII(folder) else {
+            throw MailSweepError.message(
+                "Folder \"\(folder)\" has non-ASCII characters, which this IMAP client cannot select safely, so nothing was moved.")
+        }
         let lines = try await commandLocked("SELECT \(Self.quoted(folder))")
         for line in lines {
             if let validity = Self.parseUIDValidity(line) {
@@ -346,6 +364,10 @@ actor IMAPConnection {
     /// See the type comment: never a bare EXPUNGE, no fallback after a
     /// failed MOVE, UID EXPUNGE only with UIDPLUS.
     private func moveToTrashLocked(uids: [Int], trashFolder: String) async throws {
+        guard Self.isQuotableASCII(trashFolder) else {
+            throw MailSweepError.message(
+                "The Trash folder name has non-ASCII characters, which this IMAP client cannot use safely, so nothing was moved.")
+        }
         let set = uids.map(String.init).joined(separator: ",")
         if capabilities.contains("MOVE") {
             // Failure is reported to the caller. Falling back to
@@ -568,6 +590,14 @@ actor IMAPConnection {
     /// never be mistaken for protocol text by the parsers.
     static func sanitizeLiteral(_ text: String) -> String {
         text.replacingOccurrences(of: literalMark, with: " ")
+    }
+
+    /// True when a value can go in a 7-bit IMAP quoted string.
+    /// Non-ASCII folder names/credentials need UTF8=ACCEPT or
+    /// modified UTF-7; sending raw UTF-8 earns a BAD and a
+    /// misleading error, so callers fail with a clear message.
+    static func isQuotableASCII(_ value: String) -> Bool {
+        value.allSatisfy { $0.isASCII }
     }
 
     static func quoted(_ value: String) -> String {
@@ -799,13 +829,18 @@ actor IMAPService: MailService {
     }
 
     func disconnect() async {
-        for task in opening.values { task.cancel() }
+        // Clear state FIRST: actor reentrancy during the awaits
+        // below must not hand a concurrent caller a session whose
+        // connection is mid-teardown.
+        let tasks = Array(opening.values)
         opening = [:]
         openingWaiters = [:]
-        for session in sessions.values {
+        let cached = Array(sessions.values)
+        sessions = [:]
+        for task in tasks { task.cancel() }
+        for session in cached {
             await session.connection.disconnect()
         }
-        sessions = [:]
     }
 
     /// Drops a cached session after a transport failure so the next
@@ -829,9 +864,12 @@ actor IMAPService: MailService {
         // during connect/login must not stall for the full
         // connect+read timeouts.
         let task: Task<Session, Error>
-        if let inFlight = opening[account.id] {
+        if let inFlight = opening[account.id], !inFlight.isCancelled {
             task = inFlight
         } else {
+            // A cancelled opening task must never be handed to a
+            // fresh caller: it would fail a Clean that was never
+            // cancelled. Replace it with a new attempt.
             task = Task<Session, Error> { try await self.openFresh(account: account) }
             opening[account.id] = task
         }
@@ -870,6 +908,13 @@ actor IMAPService: MailService {
         }
         let conn = IMAPConnection(host: host)
         try await conn.connectAndLogin(user: account.email, password: password)
+        // Recheck after the await: cancellation, evict or
+        // disconnect during connect must not resurrect a session
+        // into the cache (or leak the socket).
+        if Task.isCancelled {
+            await conn.disconnect()
+            throw CancellationError()
+        }
         let session = Session(connection: conn, trashFolder: nil)
         sessions[account.id] = session
         return session
@@ -878,6 +923,12 @@ actor IMAPService: MailService {
     func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
         do {
             return try await fetchHeadersInner(account: account, scanDays: scanDays)
+        } catch is CancellationError {
+            // Serialized already tore the socket down; evict the
+            // cached session too or the next Clean wastes a run
+            // on "Not connected.".
+            await evict(accountID: account.id)
+            throw CancellationError()
         } catch let error as MailSweepError {
             if case .network = error { await evict(accountID: account.id) }
             throw error
@@ -888,7 +939,11 @@ actor IMAPService: MailService {
         var session = try await open(account: account)
         let folders = try await session.connection.listFolders()
         session.trashFolder = Self.pickTrashFolder(folders, provider: account.provider)
-        sessions[account.id] = session
+        // Write back only if this session is still the cached one:
+        // an evict/disconnect during listFolders must not be undone.
+        if sessions[account.id]?.connection === session.connection {
+            sessions[account.id] = session
+        }
 
         var targets: [(folder: String, display: String)] = [("INBOX", "Inbox")]
         if let junk = Self.pickJunkFolder(folders, provider: account.provider) {
@@ -902,7 +957,8 @@ actor IMAPService: MailService {
             for item in scan.headers {
                 let (name, email) = HeaderParsing.parseFrom(item.from)
                 all.append(MessageHeader(
-                    id: String(item.uid), accountID: account.id,
+                    id: "\(account.id.uuidString):\(target.folder):\(item.uid)",
+                    accountID: account.id,
                     folder: target.display, folderKey: target.folder,
                     fromName: name, fromEmail: email,
                     subject: item.subject, date: item.date,
@@ -916,6 +972,9 @@ actor IMAPService: MailService {
         do {
             try await trashInner(account: account, message: message)
             return true
+        } catch is CancellationError {
+            await evict(accountID: account.id)
+            throw CancellationError()
         } catch let error as MailSweepError {
             if case .network = error { await evict(accountID: account.id) }
             throw error
@@ -928,13 +987,17 @@ actor IMAPService: MailService {
                 "Message belongs to a different account; nothing was moved.")
         }
         var session = try await open(account: account)
-        guard let uid = Int(message.id) else {
+        // Composite id accountID:folderKey:uid; UID is last field.
+        guard let uidText = message.id.split(separator: ":").last,
+              let uid = Int(uidText) else {
             throw MailSweepError.message("Bad message id.")
         }
         if session.trashFolder == nil {
             let folders = try await session.connection.listFolders()
             session.trashFolder = Self.pickTrashFolder(folders, provider: account.provider)
-            sessions[account.id] = session
+            if sessions[account.id]?.connection === session.connection {
+                sessions[account.id] = session
+            }
         }
         // Fail safe: never guess a trash destination. A folder named
         // "Deleted invoices" is not Trash.

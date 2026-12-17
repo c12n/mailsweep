@@ -57,7 +57,9 @@ struct MailAccount: Identifiable, Codable, Hashable {
 }
 
 struct MessageHeader: Identifiable, Hashable {
-    var id: String            // provider message id, or IMAP UID as string
+    var id: String            // provider message id; IMAP: composite
+                              // accountID:folderKey:uid (UIDs repeat
+                              // across folders and accounts)
     var accountID: UUID
     var folder: String        // display folder, e.g. Inbox / Spam / Junk
     var folderKey: String     // provider folder identifier used for trash calls
@@ -92,6 +94,10 @@ struct ResultItem: Codable, Identifiable, Hashable {
 
 struct AccountCleanResult: Codable, Identifiable, Hashable {
     var id: UUID = UUID()
+    /// Owning account, when known. Lets cleanAll avoid reporting the
+    /// same placeholder problem twice (completePendingProfiles plus
+    /// the per-account loop). Optional for old saved runs.
+    var accountID: UUID? = nil
     var accountEmail: String
     var providerRaw: String
     var scanned: Int = 0
@@ -134,6 +140,9 @@ enum MailSweepError: LocalizedError {
     /// Provider rate limit (HTTP 429 / quota). Cleaning stops for
     /// that account instead of hammering the API.
     case rateLimited(String)
+    /// Keychain locked/unavailable. Non-destructive: the sign-in is
+    /// still saved, so placeholders and tokens must be kept.
+    case keychainUnavailable(String)
 
     var errorDescription: String? {
         switch self {
@@ -145,6 +154,7 @@ enum MailSweepError: LocalizedError {
         case .reauthRequired(let text): return text
         case .httpStatus(let code): return "HTTP \(code)"
         case .rateLimited(let text): return text
+        case .keychainUnavailable(let text): return text
         }
     }
 }

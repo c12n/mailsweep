@@ -40,7 +40,7 @@ struct RulesEngine {
         "amazon.ca", "amazon.com", "amazon.co.uk", "amazonaws.com",
         "apple.com", "apple.ca", "icloud.com", "me.com", "mac.com",
         "microsoft.com",
-        "kraken.com", "seattlekraken.com", "gitkraken.com",
+        "kraken.com", "kraken.io", "seattlekraken.com", "gitkraken.com",
         "wealthsimple.com", "shakepay.com",
         "pcfinancial.ca", "koho.ca", "td.com", "tdbank.com",
         "cibc.com", "scotiabank.com", "rbc.com", "bmo.com",
@@ -155,7 +155,7 @@ struct RulesEngine {
         ("ebay", ["ebay.ca", "ebay.com", "ebay.co.uk", "thebay.com", "thunderbay.ca"]),
         ("koho", ["koho.ca"]),
         ("pc financial", ["pcfinancial.ca"]),
-        ("kraken", ["kraken.com", "seattlekraken.com", "gitkraken.com"]),
+        ("kraken", ["kraken.com", "kraken.io", "seattlekraken.com", "gitkraken.com"]),
         ("wealthsimple", ["wealthsimple.com"]),
         ("starlink", ["starlink.com"]),
         ("twitch", ["twitch.tv"])
@@ -166,7 +166,8 @@ struct RulesEngine {
     private static let knownLegitBrandDomains: Set<String> = [
         "thebay.com", "thunderbay.ca", "interactivebrokers.ca",
         "applebees.com", "apple.ca", "nortonrosefulbright.com",
-        "seattlekraken.com", "gitkraken.com", "googlegroups.com",
+        "seattlekraken.com", "gitkraken.com", "kraken.io",
+        "googlegroups.com",
         "googlemail.com", "paypal.ca", "amazon.co.uk", "sobeys.ca",
         "googleusercontent.com", "amazonaws.com", "paypalobjects.com",
         "myshopify.com", "skyscanner.com", "gymshark.com",
@@ -684,21 +685,35 @@ struct RulesEngine {
         return global.contains(code)
     }
 
-    /// Decodes a Hide My Email relay local part:
-    /// service_at_paypal_com_<hash>@icloud.com -> paypal.com.
+    /// Decodes a Hide My Email relay local part. Real Apple relay
+    /// addresses carry TWO trailing tokens:
+    /// name_at_gmail_com_token1_token2@icloud.com -> gmail.com.
+    /// The sender local part may itself contain "_at_", so split
+    /// on the LAST occurrence. A one-token variant is also
+    /// accepted when stripping two would leave no domain.
     /// Returns nil when the address is not relay-shaped.
     static func hideMyEmailRelayDomain(_ email: String) -> String? {
         let local = localPart(of: email).lowercased()
-        guard let range = local.range(of: "_at_") else { return nil }
+        guard let range = local.range(of: "_at_", options: .backwards)
+        else { return nil }
         let rest = String(local[range.upperBound...])
         let parts = rest.split(separator: "_").map(String.init)
-        // Domain labels plus a trailing hash segment.
+        func plausible(_ domainParts: [String]) -> Bool {
+            domainParts.count >= 2 && domainParts.allSatisfy({ part in
+                !part.isEmpty && part.allSatisfy {
+                    $0.isLetter || $0.isNumber || $0 == "-"
+                }
+            }) && (domainParts.last?.allSatisfy { $0.isLetter } ?? false)
+        }
+        // Prefer stripping both relay tokens; fall back to one.
+        if parts.count >= 4 {
+            let two = Array(parts.dropLast(2))
+            if plausible(two) { return two.joined(separator: ".") }
+        }
         guard parts.count >= 3 else { return nil }
-        let domainParts = Array(parts.dropLast())
-        guard domainParts.allSatisfy({ part in
-            !part.isEmpty && part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
-        }) else { return nil }
-        return domainParts.joined(separator: ".")
+        let one = Array(parts.dropLast())
+        guard plausible(one) else { return nil }
+        return one.joined(separator: ".")
     }
 
     /// Gibberish registrable label, e.g. bkxncrshz.us. "y" counts as a

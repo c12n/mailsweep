@@ -32,16 +32,16 @@ final class AppState: ObservableObject {
             // One-time merge of new safety defaults on upgrade, so an
             // allowlist saved by an older version gains newly protected
             // domains. User removals after this merge stick.
-            if defaults.bool(forKey: "allowlistMerged106") {
+            if defaults.bool(forKey: "allowlistMerged107") {
                 allowlist = saved
             } else {
                 allowlist = Array(Set(saved).union(RulesEngine.defaultAllowlist)).sorted()
-                defaults.set(true, forKey: "allowlistMerged106")
+                defaults.set(true, forKey: "allowlistMerged107")
             }
         } else {
             // Fresh install already has current defaults; mark the
             // merge done so later user removals stick.
-            defaults.set(true, forKey: "allowlistMerged106")
+            defaults.set(true, forKey: "allowlistMerged107")
         }
         loadAccounts()
         loadActivity()
@@ -80,7 +80,7 @@ final class AppState: ObservableObject {
         var account = MailAccount(provider: provider, authMethod: .oauth,
                                   email: "", displayName: "")
         guard tokens.save(accountID: account.id) else {
-            throw MailSweepError.authFailed(
+            throw MailSweepError.keychainUnavailable(
                 "Could not save the sign-in to Keychain. Unlock your iPhone and try again.")
         }
         do {
@@ -187,9 +187,16 @@ final class AppState: ObservableObject {
                 profile = try await Self.fetchProfile(
                     provider: account.provider, oauthProvider: oauthProvider,
                     accountID: account.id)
+            } catch is CancellationError {
+                break // cancelled Clean: stop, keep placeholders
             } catch let error as MailSweepError {
                 switch error {
                 case .reauthRequired, .authFailed, .unauthorized:
+                    // authFailed now means explicit 400/401/403
+                    // credential refusal only; transient 429/5xx
+                    // and locked Keychain arrive as rateLimited /
+                    // network / keychainUnavailable and keep the
+                    // placeholder below.
                     // Permanent: tokens are dead (TokenRefresher may
                     // already have wiped them). Remove the zombie
                     // placeholder instead of reporting "still
@@ -198,6 +205,7 @@ final class AppState: ObservableObject {
                     accounts.removeAll { $0.id == account.id }
                     saveAccounts()
                     var result = AccountCleanResult(
+                        accountID: account.id,
                         accountEmail: account.displayName,
                         providerRaw: account.provider.rawValue)
                     result.error = "A saved sign-in could not be completed and was removed: " +
@@ -205,6 +213,7 @@ final class AppState: ObservableObject {
                     problems.append(result)
                 case .notConfigured:
                     var result = AccountCleanResult(
+                        accountID: account.id,
                         accountEmail: account.displayName,
                         providerRaw: account.provider.rawValue)
                     result.error = error.errorDescription
@@ -214,6 +223,7 @@ final class AppState: ObservableObject {
                 }
                 continue
             } catch {
+                if Task.isCancelled { break }
                 continue // transient network/decoding: keep placeholder
             }
             guard let index = accounts.firstIndex(where: { $0.id == account.id })
@@ -251,7 +261,7 @@ final class AppState: ObservableObject {
             // replaces the real message with a generic one.
             switch error {
             case .reauthRequired, .authFailed, .unauthorized,
-                 .notConfigured, .rateLimited:
+                 .notConfigured, .rateLimited, .keychainUnavailable:
                 throw error
             default:
                 break
@@ -353,12 +363,20 @@ final class AppState: ObservableObject {
             if cancelled || Task.isCancelled { break }
             cleaningAccountEmail = account.email
             cleaningStatus = "Scanning \(account.displayName)..."
-            var result = AccountCleanResult(accountEmail: account.email,
-                                            providerRaw: account.provider.rawValue)
+            var result = AccountCleanResult(
+                accountID: account.id,
+                accountEmail: account.email.isEmpty
+                    ? account.displayName : account.email,
+                providerRaw: account.provider.rawValue)
             let service = service(for: account)
             if account.needsProfile == true {
-                result.error = "Sign-in saved, profile setup still pending. Check your connection and run Clean again."
-                run.results.append(result)
+                // completePendingProfiles may already have reported
+                // this placeholder (notConfigured / removed): one
+                // result per account, never a blank-email double.
+                if !profileProblems.contains(where: { $0.accountID == account.id }) {
+                    result.error = "Sign-in saved, profile setup still pending. Check your connection and run Clean again."
+                    run.results.append(result)
+                }
                 continue
             }
             do {

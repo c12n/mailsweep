@@ -6,14 +6,22 @@ import Foundation
 final class DemoService: MailService {
     static let shared = DemoService()
 
+    // Demo accounts can clean concurrently; guard the set.
+    private let lock = NSLock()
     private var trashedIDs: Set<String> = []
 
-    func reset() { trashedIDs = [] }
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        trashedIDs = []
+    }
 
     func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader] {
         try await Task.sleep(nanoseconds: 600_000_000)
+        lock.lock()
+        let trashed = trashedIDs
+        lock.unlock()
         return Self.samples(for: account)
-            .filter { !trashedIDs.contains($0.id) }
+            .filter { !trashed.contains($0.id) }
     }
 
     func trash(account: MailAccount, message: MessageHeader) async throws -> Bool {
@@ -22,7 +30,9 @@ final class DemoService: MailService {
                 "Message belongs to a different account; nothing was moved.")
         }
         try await Task.sleep(nanoseconds: 120_000_000)
+        lock.lock()
         trashedIDs.insert(message.id)
+        lock.unlock()
         return true
     }
 
@@ -860,6 +870,19 @@ enum RulesSelfTest {
         if RulesEngine.hideMyEmailRelayDomain(
             "quiet-river-42@icloud.com") != nil {
             failures.append("HME relay decode false positive")
+        }
+        // Real Apple relay: TWO trailing tokens.
+        if RulesEngine.hideMyEmailRelayDomain(
+            "name_at_gmail_com_token1_token2@icloud.com") != "gmail.com" {
+            failures.append("HME relay two-token decode failed")
+        }
+        if RulesEngine.hideMyEmailRelayDomain(
+            "look_at_me_at_paypal_com_abc123_def456@icloud.com") != "paypal.com" {
+            failures.append("HME relay backwards _at_ decode failed")
+        }
+        if RulesEngine.hideMyEmailRelayDomain(
+            "x_at_amazon_co_uk_abc123_def456@icloud.com") != "amazon.co.uk" {
+            failures.append("HME relay co.uk decode failed")
         }
         // Malformed literal markers: digit-led junk desyncs the
         // stream and must disconnect; empty or word braces are text.

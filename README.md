@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.6</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
+  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.7</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
 </p>
 
-`v1.0.6` · Sixth round of safety hardening after multi-model code review: IMAP cancellation no longer stalls or leaks into the next account, consonant transactional senders (sms-12345@) and hyphenated real businesses (star-link.com, mcafee-law.com) are kept, official secondary domains (paypal-communication.com, royalbank.com, mysunlife.ca, aeroplan.ca) align, Hide My Email relay addresses decode to the original sender for allowlist protection, dead sign-in placeholders are removed instead of reported forever, multiple pending sign-ins no longer delete each other, Gmail and Outlook network errors retry transient failures and never escape raw, and already-moved mail is reported separately instead of counted as trashed. The 260-case false-positive test suite passes in the simulator on iOS 27.
+`v1.0.7` · Seventh round of safety hardening after multi-model code review: cancelling a Clean can no longer poison the cached IMAP connection or move the wrong message, IMAP message ids are composite across folders and accounts, transient sign-in service failures (429, 5xx, locked Keychain) no longer delete a valid saved sign-in, real two-token Hide My Email relay addresses decode to the original sender, and kraken.io is protected. The 260-case false-positive test suite passes in the simulator on iOS 27.
 
 ---
 
@@ -38,7 +38,7 @@
 
 **Sideload**
 
-1. Download `MailSweep-1.0.5.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
+1. Download `MailSweep-1.0.7.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
 2. Install it with Feather, AltStore, SideStore, Sideloadly, or your preferred sideloading tool.
 3. Updates are new IPAs from the same releases page; installing one over the old keeps your accounts and settings.
 
