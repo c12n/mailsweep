@@ -76,6 +76,7 @@ enum OAuthProvider {
 @MainActor
 final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
+    private var signInInFlight = false
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -89,6 +90,13 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
 
     /// Opens the provider sign-in page and returns fresh tokens.
     func signIn(provider: OAuthProvider) async throws -> OAuthTokens {
+        // One sign-in at a time: overlapping calls would overwrite
+        // self.session and can leak a continuation (permanent hang).
+        guard !signInInFlight else {
+            throw MailSweepError.message("Sign-in is already in progress.")
+        }
+        signInInFlight = true
+        defer { signInInFlight = false }
         guard let clientID = provider.clientID() else {
             throw MailSweepError.notConfigured(
                 "One-time setup needed first: add your \(provider == .google ? "Google" : "Microsoft") client ID in Settings, Advanced setup. The guide there walks you through it once, then sign-in is just email and password.")
@@ -169,13 +177,18 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
 
     static func exchangeCode(provider: OAuthProvider, clientID: String, code: String,
                              verifier: String, redirectURI: String) async throws -> OAuthTokens {
-        let body: [String: String] = [
+        var body: [String: String] = [
             "client_id": clientID,
             "code": code,
             "code_verifier": verifier,
             "redirect_uri": redirectURI,
             "grant_type": "authorization_code"
         ]
+        // Microsoft requires scope on the token exchange
+        // (AADSTS90014 without it); Google takes the granted scope.
+        if provider == .microsoft {
+            body["scope"] = provider.scope
+        }
         return try await tokenRequest(provider: provider, body: body, previousRefresh: nil)
     }
 
@@ -186,13 +199,17 @@ final class OAuthSession: NSObject, ASWebAuthenticationPresentationContextProvid
         guard let refreshToken = tokens.refreshToken else {
             throw MailSweepError.authFailed("Session expired. Please sign in again.")
         }
-        // No scope parameter on refresh: Google rejects scope changes
-        // on the refresh_token grant, and the original grant stands.
-        let body: [String: String] = [
+        // No scope parameter on Google refresh: it rejects scope
+        // changes on the refresh_token grant. Microsoft requires
+        // scope to issue the access token.
+        var body: [String: String] = [
             "client_id": clientID,
             "refresh_token": refreshToken,
             "grant_type": "refresh_token"
         ]
+        if provider == .microsoft {
+            body["scope"] = provider.scope
+        }
         return try await tokenRequest(provider: provider, body: body, previousRefresh: refreshToken)
     }
 

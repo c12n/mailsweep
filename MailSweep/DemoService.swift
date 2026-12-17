@@ -572,6 +572,62 @@ enum RulesSelfTest {
              subject: "Verify your account", expectTrash: true),
         Case(name: "Amazon", email: "dispatch@arnazon.com",
              subject: "Payment failed", expectTrash: true),
+        // Round 5 review (Gemini + DeepSeek): short-prefix locals,
+        // hyphenated common-word brands, throwaway brand mention,
+        // corporate-suffix locals, gTLD brand registrations,
+        // personal-domain brand names.
+        Case(name: "John", email: "john.12345@company.example.com",
+             subject: "Verification code for the portal", expectTrash: false),
+        Case(name: "Vendor", email: "inv-004512@vendor.example.com",
+             subject: "Payment failed on invoice 4512", expectTrash: false),
+        Case(name: "Billing", email: "pay-99881@billing.example.ca",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Credit Union", email: "otp-12345@creditunion.example.ca",
+             subject: "Your one-time password is 123456", expectTrash: false),
+        Case(name: "Service", email: "auth-12345@service.example.io",
+             subject: "Password expires in 3 days", expectTrash: false),
+        Case(name: "Clinic", email: "msg-98765@clinic.example.ca",
+             subject: "Verification code for your visit", expectTrash: false),
+        Case(name: "Red Apple Farm", email: "news@red-apple.ca",
+             subject: "Re: Harvest weekend", expectTrash: false),
+        Case(name: "Economic Outlook", email: "brief@economic-outlook.ca",
+             subject: "Re: Quarterly forecast", expectTrash: false),
+        Case(name: "Norton Healthcare", email: "care@norton-healthcare.org",
+             subject: "Verify your account for the patient portal",
+             expectTrash: false),
+        Case(name: "My Workday Planner", email: "hello@my-workday.com",
+             subject: "Re: Your schedule", expectTrash: false),
+        Case(name: "Some Company", email: "billing@somecompany.xyz",
+             subject: "Your PayPal payment was received", expectTrash: false),
+        Case(name: "Some Company", email: "receipts@somecompany.top",
+             subject: "Interac payment confirmation", expectTrash: false),
+        Case(name: "Schmidt LLC", email: "schmidtllc@company.example.com",
+             subject: "Payment failed on the retainer", expectTrash: false),
+        Case(name: "Schwartz LLP", email: "schwartzllp@firm.example.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "CIBC", email: "cibc.friend@gmail.com",
+             subject: "Dinner on Saturday?", expectTrash: false),
+        Case(name: "TD Canada Trust", email: "alerts@tdcanadatrust.com",
+             subject: "Account locked: sign in to review", expectTrash: false),
+        Case(name: "Scotia OnLine", email: "alerts@scotiaonline.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Microsoft Office", email: "news@office.com",
+             subject: "Your subscription renewal failed", expectTrash: false),
+        Case(name: "Amazon", email: "dispatch@mail.amazon.com.tr",
+             subject: "Account locked: sign in to review", expectTrash: false),
+        // Scams that must still trash after round 5.
+        Case(name: "PayPal", email: "service@paypal.io",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "CIBC", email: "alerts@cibc.net",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "KOHO", email: "support@koho.shop",
+             subject: "Account locked: verify now", expectTrash: true),
+        Case(name: "Apple Support", email: "support@apple-verify.com",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "PayPal", email: "service@secure-paypal.net",
+             subject: "Payment failed", expectTrash: true),
+        Case(name: "CIBC Alerts", email: "cibc-alerts@gmail.com",
+             subject: "Account alert: confirm now", expectTrash: true),
     ]
 
     /// Returns failure descriptions; empty means all passed.
@@ -662,6 +718,18 @@ enum RulesSelfTest {
         if commentAngle.email != "alerts@td.com" ||
             commentAngle.name != "TD Bank" {
             failures.append("Comment angle From misparsed: \(commentAngle)")
+        }
+        // Unmatched "(" and quoted angle brackets must not eat or
+        // hijack the email (allowlist bypass).
+        let unmatched = HeaderParsing.parseFrom(
+            "TD Bank ( <alerts@td.com>")
+        if unmatched.email != "alerts@td.com" {
+            failures.append("Unmatched paren From misparsed: \(unmatched)")
+        }
+        let quotedAngle = HeaderParsing.parseFrom(
+            "\"John <Johnny> Doe\" <john@example.com>")
+        if quotedAngle.email != "john@example.com" {
+            failures.append("Quoted angle From misparsed: \(quotedAngle)")
         }
         // Malformed literal markers: digit-led junk desyncs the
         // stream and must disconnect; empty or word braces are text.

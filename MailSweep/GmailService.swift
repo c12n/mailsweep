@@ -59,10 +59,9 @@ struct GmailService: MailService {
             pages += 1
             // A repeated cursor or endless empty pages must not loop
             // forever: cap pages and require progress.
-            guard pages <= 20 else {
-                throw MailSweepError.network(
-                    "Gmail kept returning more pages without finishing. Nothing was changed; run Clean again.")
-            }
+            // Page cap on a sparse mailbox stops cleanly with what
+            // was collected; only a repeated cursor is an error.
+            if pages > 20 { break }
             if let pageToken = pageToken {
                 guard seenTokens.insert(pageToken).inserted else {
                     throw MailSweepError.network(
@@ -250,11 +249,13 @@ enum HeaderParsing {
         // comment containing <...> ("TD Bank <alerts@td.com> (reply
         // <no>)") or a URL must never hijack the email.
         let stripped = stripComments(decoded)
-        if let open = stripped.firstIndex(of: "<"),
-           let close = stripped[open...].firstIndex(of: ">") {
-            let email = String(stripped[stripped.index(after: open)..<close])
+        // Last angle-bracket pair OUTSIDE quotes that contains @:
+        // a quoted display name ("John <Johnny> Doe" <john@x.com>)
+        // must not hijack the email.
+        if let pair = lastAnglePair(stripped) {
+            let email = pair.email
+            var name = String(stripped[..<pair.open])
                 .trimmingCharacters(in: .whitespaces)
-            var name = String(stripped[..<open]).trimmingCharacters(in: .whitespaces)
             name = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
             if name.isEmpty { name = commentText(decoded) ?? "" }
             return (name, email)
@@ -281,42 +282,95 @@ enum HeaderParsing {
     /// Removes RFC 5322 parenthesized comments (nested, backslash
     /// escapes honored), replacing each with a space.
     private static func stripComments(_ text: String) -> String {
+        // Only balanced comments are stripped. An unmatched "("
+        // (including one produced by RFC 2047 decoding) is literal
+        // text: stripping to end-of-string would delete the email
+        // address and bypass the allowlist.
         var result = ""
         var depth = 0
+        var comment = ""
         var escaped = false
         var inQuotes = false
         for char in text {
+            if depth > 0 {
+                comment.append(char)
+                if escaped {
+                    escaped = false
+                    continue
+                }
+                if char == "\\" {
+                    escaped = true
+                    continue
+                }
+                if char == "(" { depth += 1 }
+                if char == ")" {
+                    depth -= 1
+                    if depth == 0 {
+                        result.append(" ")
+                        comment = ""
+                    }
+                }
+                continue
+            }
             if escaped {
-                if depth == 0 { result.append(char) }
+                result.append(char)
                 escaped = false
                 continue
             }
             if char == "\\" {
                 escaped = true
-                if depth == 0 { result.append(char) }
+                result.append(char)
                 continue
             }
-            if char == "\"" && depth == 0 {
+            if char == "\"" {
                 inQuotes.toggle()
                 result.append(char)
                 continue
             }
-            if inQuotes {
-                result.append(char)
+            if !inQuotes && char == "(" {
+                depth = 1
+                comment = "("
                 continue
             }
-            if char == "(" {
-                depth += 1
-                if depth == 1 { result.append(" ") }
-                continue
-            }
-            if char == ")" {
-                if depth > 0 { depth -= 1 }
-                continue
-            }
-            if depth == 0 { result.append(char) }
+            result.append(char)
+        }
+        if depth > 0 {
+            // Unbalanced: the "(" was literal text, keep it all.
+            result += comment
         }
         return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Last <...> pair outside quoted strings whose content
+    /// contains "@".
+    private static func lastAnglePair(_ text: String)
+        -> (open: String.Index, email: String)? {
+        var inQuotes = false
+        var escaped = false
+        var openIndex: String.Index?
+        var found: (open: String.Index, email: String)?
+        var index = text.startIndex
+        while index < text.endIndex {
+            let char = text[index]
+            if escaped {
+                escaped = false
+            } else if char == "\\" {
+                escaped = true
+            } else if char == "\"" {
+                inQuotes.toggle()
+            } else if !inQuotes && char == "<" {
+                openIndex = index
+            } else if !inQuotes && char == ">", let open = openIndex {
+                let inner = String(text[text.index(after: open)..<index])
+                    .trimmingCharacters(in: .whitespaces)
+                if inner.contains("@") {
+                    found = (open, inner)
+                }
+                openIndex = nil
+            }
+            index = text.index(after: index)
+        }
+        return found
     }
 
     /// The first parenthesized comment's text, if any.

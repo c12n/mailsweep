@@ -18,6 +18,10 @@ final class AppState: ObservableObject {
     @Published var showResults = false
 
     private let oauthSession = OAuthSession()
+    /// Reused IMAP services, one per provider, so sessions are owned
+    /// in one place and disconnected after every account clean
+    /// instead of a fresh service (and socket) per call.
+    private var imapServices: [Provider: IMAPService] = [:]
 
     init() {
         let defaults = UserDefaults.standard
@@ -28,16 +32,16 @@ final class AppState: ObservableObject {
             // One-time merge of new safety defaults on upgrade, so an
             // allowlist saved by an older version gains newly protected
             // domains. User removals after this merge stick.
-            if defaults.bool(forKey: "allowlistMerged104") {
+            if defaults.bool(forKey: "allowlistMerged105") {
                 allowlist = saved
             } else {
                 allowlist = Array(Set(saved).union(RulesEngine.defaultAllowlist)).sorted()
-                defaults.set(true, forKey: "allowlistMerged104")
+                defaults.set(true, forKey: "allowlistMerged105")
             }
         } else {
             // Fresh install already has current defaults; mark the
             // merge done so later user removals stick.
-            defaults.set(true, forKey: "allowlistMerged104")
+            defaults.set(true, forKey: "allowlistMerged105")
         }
         loadAccounts()
         loadActivity()
@@ -84,11 +88,21 @@ final class AppState: ObservableObject {
                 provider: provider, oauthProvider: oauthProvider,
                 accountID: account.id)
             if accounts.contains(where: {
-                $0.provider == provider &&
+                $0.provider == provider && $0.needsProfile != true &&
+                !$0.email.isEmpty &&
                 $0.email.lowercased() == profile.email.lowercased()
             }) {
                 OAuthTokens.delete(accountID: account.id)
                 throw MailSweepError.message("\(profile.email) is already linked.")
+            }
+            // A placeholder from an earlier sign-in of the same
+            // mailbox is replaced, not duplicated.
+            for stale in accounts where stale.provider == provider &&
+                stale.needsProfile == true {
+                OAuthTokens.delete(accountID: stale.id)
+            }
+            accounts.removeAll {
+                $0.provider == provider && $0.needsProfile == true
             }
             account.email = profile.email
             account.displayName = profile.name
@@ -96,19 +110,44 @@ final class AppState: ObservableObject {
             if case .message(let text) = error, text.contains("already linked") {
                 throw error
             }
-            // Profile fetch failed after a completed sign-in: keep the
-            // saved tokens and a placeholder account flagged
-            // needsProfile. It completes automatically before the
-            // next Clean, with no re-sign-in.
-            account.displayName = "Finishing sign-in"
-            account.needsProfile = true
-            accounts.append(account)
-            saveAccounts()
-            throw MailSweepError.message(
-                "Signed in, but fetching your profile failed. Your sign-in is saved; MailSweep will finish setup automatically before the next Clean.")
+            // Auth failures are not transient: keeping them would
+            // leave a zombie placeholder that can never complete.
+            switch error {
+            case .authFailed, .reauthRequired, .unauthorized, .notConfigured:
+                OAuthTokens.delete(accountID: account.id)
+                throw error
+            default:
+                break
+            }
+            try keepPlaceholder(account)
+        } catch {
+            // URLError / DecodingError from the profile fetch are
+            // transient too: they must not orphan the saved tokens
+            // or lose a completed sign-in.
+            try keepPlaceholder(account)
         }
         accounts.append(account)
         saveAccounts()
+    }
+
+    /// Keeps a completed sign-in whose profile fetch failed: saved
+    /// tokens plus a placeholder that completes before the next
+    /// Clean. Replaces any older placeholder for the provider.
+    private func keepPlaceholder(_ account: MailAccount) throws {
+        var placeholder = account
+        placeholder.displayName = "Finishing sign-in"
+        placeholder.needsProfile = true
+        for stale in accounts where stale.provider == account.provider &&
+            stale.needsProfile == true {
+            OAuthTokens.delete(accountID: stale.id)
+        }
+        accounts.removeAll {
+            $0.provider == account.provider && $0.needsProfile == true
+        }
+        accounts.append(placeholder)
+        saveAccounts()
+        throw MailSweepError.message(
+            "Signed in, but fetching your profile failed. Your sign-in is saved; MailSweep will finish setup automatically before the next Clean.")
     }
 
     /// Profile fetch with one transient retry; withValidToken
@@ -134,18 +173,34 @@ final class AppState: ObservableObject {
     /// Completes placeholder accounts whose profile fetch failed at
     /// sign-in time, using the saved tokens.
     func completePendingProfiles() async {
-        for index in accounts.indices where accounts[index].needsProfile == true {
-            let account = accounts[index]
+        // Snapshot first: accounts can shrink during the await
+        // (account removed, demo toggled), so indices captured
+        // before a suspension must never be reused after it.
+        let pending = accounts.filter { $0.needsProfile == true }
+        for account in pending {
             let oauthProvider: OAuthProvider =
                 account.provider == .gmail ? .google : .microsoft
-            if let profile = try? await Self.fetchProfile(
+            guard let profile = try? await Self.fetchProfile(
                 provider: account.provider, oauthProvider: oauthProvider,
-                accountID: account.id) {
-                accounts[index].email = profile.email
-                accounts[index].displayName = profile.name
-                accounts[index].needsProfile = nil
+                accountID: account.id) else { continue }
+            guard let index = accounts.firstIndex(where: { $0.id == account.id })
+            else { continue }
+            // Same mailbox already linked: drop the placeholder and
+            // its tokens instead of creating a duplicate entry.
+            if accounts.contains(where: {
+                $0.id != account.id && $0.provider == account.provider &&
+                $0.needsProfile != true && !$0.email.isEmpty &&
+                $0.email.lowercased() == profile.email.lowercased()
+            }) {
+                OAuthTokens.delete(accountID: account.id)
+                accounts.removeAll { $0.id == account.id }
                 saveAccounts()
+                continue
             }
+            accounts[index].email = profile.email
+            accounts[index].displayName = profile.name
+            accounts[index].needsProfile = nil
+            saveAccounts()
         }
     }
 
@@ -214,10 +269,17 @@ final class AppState: ObservableObject {
         switch (account.provider, account.authMethod) {
         case (.gmail, .oauth): return GmailService()
         case (.outlook, .oauth): return OutlookService()
-        case (.gmail, .imapAppPassword): return IMAPService(provider: .gmail)
-        case (.icloud, _): return IMAPService(provider: .icloud)
+        case (.gmail, .imapAppPassword): return imapService(.gmail)
+        case (.icloud, _): return imapService(.icloud)
         default: return DemoService.shared
         }
+    }
+
+    private func imapService(_ provider: Provider) -> IMAPService {
+        if let existing = imapServices[provider] { return existing }
+        let created = IMAPService(provider: provider)
+        imapServices[provider] = created
+        return created
     }
 
     /// One tap: scan every linked account, trash clear scams, leave the
@@ -236,7 +298,9 @@ final class AppState: ObservableObject {
         let engine = RulesEngine(allowlist: Set(allowlist.map { $0.lowercased() }))
         var run = CleanRun()
 
+        var cancelled = false
         for account in accounts {
+            if cancelled { break }
             cleaningAccountEmail = account.email
             cleaningStatus = "Scanning \(account.displayName)..."
             var result = AccountCleanResult(accountEmail: account.email,
@@ -260,6 +324,11 @@ final class AppState: ObservableObject {
                 var stopReason: String?
                 for header in headers {
                     if stopReason != nil { break }
+                    if Task.isCancelled {
+                        cancelled = true
+                        stopReason = "Clean was cancelled."
+                        break
+                    }
                     switch engine.classify(header) {
                     case .trash(let category, _):
                         cleaningStatus = "Trashing scam mail in \(account.displayName)..."
@@ -296,7 +365,7 @@ final class AppState: ObservableObject {
                                 }
                             }
                         } catch is CancellationError {
-                            trashFailures += 1
+                            cancelled = true
                             stopReason = "Clean was cancelled."
                         } catch {
                             trashFailures += 1
@@ -320,11 +389,13 @@ final class AppState: ObservableObject {
                 } else if trashFailures > 0 {
                     result.error = "\(trashFailures) message(s) could not be moved to trash."
                 }
-                if let index = accounts.firstIndex(where: { $0.id == account.id }) {
+                if !cancelled,
+                   let index = accounts.firstIndex(where: { $0.id == account.id }) {
                     accounts[index].lastCleanedAt = Date()
                     accounts[index].lastTrashedCount = result.trashed.count
                 }
             } catch is CancellationError {
+                cancelled = true
                 result.error = "Clean was cancelled."
             } catch {
                 result.error = error.localizedDescription

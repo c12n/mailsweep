@@ -121,7 +121,8 @@ actor IMAPConnection {
 
         // NWConnection can sit in .waiting forever when offline, so the
         // connect attempt is bounded by a timeout.
-        try await withCheckedThrowingContinuation {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
             let gate = ResumeGate()
             let timeout = DispatchWorkItem {
@@ -149,10 +150,14 @@ actor IMAPConnection {
                 }
             }
             conn.start(queue: DispatchQueue(label: "com.c12n.mailsweep.imap"))
+            }
+        } onCancel: {
+            conn.cancel()
         }
 
-        // Server greeting; may carry capabilities.
-        let greeting = try await readLine()
+        // Server greeting; may carry capabilities. Logical line
+        // reader so a literal in the greeting cannot desync.
+        let greeting = try await readLogicalLine()
         absorbCapabilities(from: greeting)
     }
 
@@ -375,7 +380,8 @@ actor IMAPConnection {
             throw MailSweepError.network("Not connected.")
         }
         let data = Data(text.utf8)
-        try await withCheckedThrowingContinuation {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
             let gate = ResumeGate()
             let timeout = DispatchWorkItem {
@@ -395,6 +401,9 @@ actor IMAPConnection {
                     gate.resume(continuation)
                 }
             })
+            }
+        } onCancel: {
+            conn.cancel()
         }
     }
 

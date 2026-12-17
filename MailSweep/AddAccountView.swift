@@ -52,6 +52,9 @@ struct AddAccountView: View {
                 // animation can fail to present.
                 if let pending = pendingSignInProvider {
                     pendingSignInProvider = nil
+                    // Mark working BEFORE the dismissal wait so a
+                    // second tap cannot launch a concurrent sign-in.
+                    isWorking = true
                     Task {
                         // Let the dismissal animation finish.
                         try? await Task.sleep(nanoseconds: 350_000_000)

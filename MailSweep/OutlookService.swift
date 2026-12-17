@@ -16,8 +16,11 @@ struct OutlookService: MailService {
             var displayName: String?
         }
         let me = try JSONDecoder().decode(Me.self, from: data)
-        let email = (me.mail ?? me.userPrincipalName ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Graph can return mail as "" instead of null: fall back.
+        let mail = (me.mail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let email = mail.isEmpty
+            ? (me.userPrincipalName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            : mail
         guard !email.isEmpty else {
             throw MailSweepError.message(
                 "Microsoft did not return an email address for this account.")
@@ -48,9 +51,20 @@ struct OutlookService: MailService {
             while let current = url, count < maxPerFolder {
                 try Task.checkCancellation()
                 pages += 1
-                guard pages <= 20, seenURLs.insert(current).inserted else {
+                // Page cap stops cleanly with collected headers;
+                // only a repeated nextLink is a cursor loop.
+                if pages > 20 { break }
+                guard seenURLs.insert(current).inserted else {
                     throw MailSweepError.network(
                         "Outlook kept returning the same page. Nothing was changed; run Clean again.")
+                }
+                // The Bearer token only ever goes to Graph over
+                // HTTPS, even if a nextLink says otherwise.
+                guard let parsed = URL(string: current),
+                      parsed.scheme == "https",
+                      parsed.host == "graph.microsoft.com" else {
+                    throw MailSweepError.network(
+                        "Outlook returned an unexpected page link. Nothing was changed; run Clean again.")
                 }
                 let data = try await get(current, token: token)
                 struct Page: Decodable {
