@@ -56,7 +56,7 @@ struct MailAccount: Identifiable, Codable, Hashable {
     var isDemo: Bool { provider == .demo || authMethod == .demo }
 }
 
-struct MessageHeader: Identifiable, Hashable {
+struct MessageHeader: Identifiable, Hashable, Sendable {
     var id: String            // provider message id; IMAP: composite
                               // accountID:folderKey:uid (UIDs repeat
                               // across folders and accounts)
@@ -78,7 +78,7 @@ struct MessageHeader: Identifiable, Hashable {
     }
 }
 
-enum Verdict: Equatable {
+enum Verdict: Equatable, Sendable {
     case trash(category: String, reason: String)
     case borderline(reason: String)
     case keep
@@ -87,6 +87,9 @@ enum Verdict: Equatable {
 struct ResultItem: Codable, Identifiable, Hashable {
     var id: UUID = UUID()
     var sender: String
+    /// Exact sender address, for "Never trash this sender".
+    /// Optional for runs saved by older versions.
+    var senderEmail: String? = nil
     var subject: String
     var category: String
     var folder: String

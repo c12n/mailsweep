@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ResultsView: View {
     var run: CleanRun
+    @EnvironmentObject var state: AppState
     @Environment(\.dismiss) var dismiss
 
     var body: some View {
@@ -131,6 +132,23 @@ struct ResultsView: View {
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)
+                if let email = item.senderEmail, !email.isEmpty {
+                    if state.allowlist.contains(email.lowercased()) {
+                        Label("Never trashed", systemImage: "shield.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
+                    } else {
+                        Button {
+                            state.neverTrash(senderEmail: email)
+                        } label: {
+                            Label("Never trash this sender",
+                                  systemImage: "shield")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.cyan)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
             Spacer()
         }

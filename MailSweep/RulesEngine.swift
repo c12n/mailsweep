@@ -31,7 +31,7 @@ import Foundation
 /// - A brand display name aligned only through a free-mail or Hide My
 ///   Email domain (Google on gmail.com, Apple via icloud.com) is not
 ///   an automatic keep: the category rules still run.
-struct RulesEngine {
+struct RulesEngine: Sendable {
     var allowlist: Set<String>
 
     static let defaultAllowlist: [String] = [
@@ -75,12 +75,13 @@ struct RulesEngine {
         // SaaS tenant hosts: brand tenants send from subdomains of
         // these (wealthsimple.zendesk.com, apple.myworkdayjobs.com).
         "zendesk.com", "myworkdayjobs.com", "greenhouse.io",
-        "lever.co", "icims.com",
+        "lever.co", "icims.com", "freshdesk.com",
         "tdcanadatrust.com", "scotiaonline.com",
         "bmoinvestorline.com", "office.com",
         "paypal-communication.com", "royalbank.com", "mysunlife.ca",
         "caaquebec.com", "caaniagara.ca", "caaatlantic.ca",
-        "aeroplan.ca"
+        "aeroplan.ca", "amazon.ae", "amazon.sa", "amazon.eg",
+        "freshdesk.com"
     ]
 
     /// Personal/free-mail domains. Mail from these is protected: a keyword
@@ -120,7 +121,8 @@ struct RulesEngine {
                  "caaquebec.com", "caaniagara.ca", "caaatlantic.ca"]),
         ("sun life", ["sunlife.ca", "sunlife.com", "mysunlife.ca"]),
         ("amazon", ["amazon.ca", "amazon.com", "amazon.co.uk", "amazonaws.com",
-                    "amazon.de", "amazon.fr", "amazon.jobs"]),
+                    "amazon.de", "amazon.fr", "amazon.jobs", "amazon.ae",
+                    "amazon.sa", "amazon.eg"]),
         ("apple", ["apple.com", "apple.ca", "icloud.com", "me.com", "mac.com",
                    "apple.news"]),
         ("icloud", ["apple.com", "icloud.com", "me.com", "mac.com"]),
@@ -188,6 +190,12 @@ struct RulesEngine {
         let local = Self.localPart(of: message.fromEmail)
         let isPersonal = Self.personalDomains.contains(domain)
         let isHideMyEmail = Self.hideMyEmailDomains.contains(domain)
+
+        // 0. Exact-address allowlist wins over every rule, for
+        //    every domain including personal and Hide My Email:
+        //    the user explicitly exempted this sender (Settings,
+        //    or "Never trash this sender" in the results list).
+        if allowlist.contains(email) { return .keep }
 
         // 1. Rumble, matched precisely. The rumble.com domain is trashed
         //    on sight (standing rule). Through Hide My Email the display
@@ -327,8 +335,27 @@ struct RulesEngine {
             if fabricatedSender {
                 return .trash(category: first.category, reason: first.reason)
             }
-            if throwaway && (hits.contains(where: { $0.strong }) ||
-                             impersonation != nil) {
+            // Throwaway plus a strong phrase trashes only with
+            // impersonation, or when the strong phrase is
+            // scam-specific (casino, kit, pharma). A lone account
+            // threat ("Account locked") from a real .xyz business
+            // (mirror.xyz) is borderline: real services send those.
+            let hardThrowaway = [".sbs", ".ink", ".web.id", ".my.id", ".cfd"]
+                .contains { domain.hasSuffix($0) }
+            if throwaway && (impersonation != nil || hardThrowaway &&
+                             hits.contains(where: { $0.strong }) ||
+                             hits.contains(where: {
+                                 $0.strong &&
+                                 $0.category != "Fake account threat"
+                             })) {
+                return .trash(category: first.category, reason: first.reason)
+            }
+            // Brand-exact generic domain (paypal.io, cibc.net)
+            // plus impersonation plus any scam phrase trashes;
+            // the same domain with benign mail is borderline.
+            if let impersonation = impersonation,
+               Self.registrableLabel(domain) ==
+                   impersonation.brand.filter({ $0.isLetter || $0.isNumber }) {
                 return .trash(category: first.category, reason: first.reason)
             }
             let strongHits = hits.filter { $0.strong }
@@ -513,7 +540,7 @@ struct RulesEngine {
         "booking", "reservation", "confirmation", "reference", "ref",
         "help", "info", "user", "mail", "shop",
         "inv", "pay", "otp", "auth", "msg",
-        "sms", "txn", "svc", "crm", "pkg"
+        "sms", "txn", "svc", "crm", "pkg", "rsvp", "mktg"
     ]
 
     /// Random-string local parts like "xyz.32.125901" or "lPVKfYLf".
@@ -574,8 +601,16 @@ struct RulesEngine {
             let transactional = transactionalPrefixes.contains {
                 $0.filter { $0.isLetter } == lead
             }
-            if !transactional { return true }
-            return false
+            if transactional { return false }
+            // Name-like leads (j.doe.2019.12345) and purely
+            // numeric locals (780.555.1234, a phone number) are
+            // real address shapes. The scam pattern leads with
+            // vowel-less gibberish (xyz.32.125901).
+            if lead.isEmpty { return false }
+            if lead.contains(where: { "aeiou".contains($0) }) {
+                return false
+            }
+            return true
         }
         // Mc/Mac surnames (McFlynn, McGlynn, McBryde) are names.
         if local.hasPrefix("Mc") || local.hasPrefix("Mac") { return false }
@@ -642,13 +677,23 @@ struct RulesEngine {
         // Real country TLDs only. Two-letter TLDs marketed as
         // generic (.io, .co, .me, .tv, .ai) are registrable by
         // anyone and prove nothing.
+        // ".us" is deliberately absent: zoom.us is real and
+        // allowlisted, but paypal.us is not PayPal (its domain is
+        // paypal.com), so a brand label on .us proves nothing.
         let countryTLDs: Set<String> = [
-            "ca", "us", "uk", "au", "nz", "jp", "de", "fr", "es", "it",
+            "ca", "uk", "au", "nz", "jp", "de", "fr", "es", "it",
             "br", "mx", "in", "sg", "hk", "za", "ar", "tr", "cn",
             "tw", "kr", "il", "th", "ie", "ch", "at", "be", "nl",
             "se", "no", "dk", "fi", "pl", "pt", "gr", "cz", "hu",
             "ro", "cl", "pe", "ve", "uy", "py", "ec", "gt", "do",
-            "pa", "cr", "sv", "hn", "ni", "bo"
+            "pa", "cr", "sv", "hn", "ni", "bo",
+            "ae", "sa", "eg", "qa", "kw", "om", "bh", "jo", "lb",
+            "iq", "ir", "pk", "bd", "lk", "np", "mm", "kh", "vn",
+            "ph", "id", "my", "ng", "ke", "gh", "ma", "tn", "dz",
+            "ly", "et", "tz", "ug", "ao", "zm", "zw", "sn", "ci",
+            "cm", "ua", "ru", "by", "kz", "uz", "ge", "am", "az",
+            "md", "al", "rs", "hr", "ba", "me", "mk", "bg", "sk",
+            "si", "lt", "lv", "ee", "is", "lu", "mt", "cy"
         ]
         return countryTLDs.contains(tld)
     }
@@ -674,13 +719,17 @@ struct RulesEngine {
             "wealthsimple"
         ]
         if canadian.contains(brand) {
-            return code == "ca" || code == "us"
+            return code == "ca"
         }
         let global: Set<String> = [
-            "ca", "us", "uk", "au", "nz", "jp", "de", "fr", "es",
+            "ca", "uk", "au", "nz", "jp", "de", "fr", "es",
             "it", "br", "mx", "in", "sg", "hk", "za", "ar", "tr",
             "cn", "tw", "kr", "il", "th", "ie", "ch", "at", "be",
-            "nl", "se", "no", "dk", "fi", "pl", "pt"
+            "nl", "se", "no", "dk", "fi", "pl", "pt",
+            "ae", "sa", "eg", "qa", "kw", "om", "bh", "jo", "lb",
+            "pk", "bd", "lk", "vn", "ph", "id", "my", "ng", "ke",
+            "gh", "ma", "tn", "dz", "ua", "kz", "rs", "hr", "bg",
+            "sk", "si", "lt", "lv", "ee", "is", "lu", "mt", "cy"
         ]
         return global.contains(code)
     }
@@ -806,7 +855,7 @@ struct RulesEngine {
             // (apple-verify-login, secure-paypal).
             let scamCompanions: Set<String> = [
                 "verify", "login", "secure", "support", "account",
-                "billing", "alert", "alerts", "update", "service",
+                "billing", "alert", "alerts", "update",
                 "help", "pay", "auth", "recover", "protection",
                 "renewal", "refund", "claim", "prize", "rewards",
                 "gift"
@@ -821,15 +870,27 @@ struct RulesEngine {
                 let clean = segment.filter { $0.isLetter || $0.isNumber }
                 guard clean == brandSquashed else { continue }
                 if segment == registrable && !registrable.contains("-") {
-                    // Whole registrable label is the brand: plausible
-                    // country domains already continued above, so
-                    // this is a generic/throwaway registration.
-                    return true
+                    // Whole registrable label is the brand on a
+                    // generic TLD (paypal.io, cibc.net, koho.shop,
+                    // paypal.us). That alone is not a fabricated
+                    // sender: benign mail is borderline at most,
+                    // and impersonation plus a scam phrase still
+                    // trashes in the category rules. Throwaway
+                    // TLDs (paypal.xyz) stay look-alike.
+                    if throwaway { return true }
+                    continue
                 }
                 if hasScamCompanion { return true }
                 continue
             }
             for segment in registrableSegments {
+                // A typosquat as one hyphen segment of a longer
+                // name (appel-law.com, a surname firm) needs a
+                // scam companion; the whole label (appel.com)
+                // impersonating Apple does not.
+                if segment != registrable && !hasScamCompanion {
+                    continue
+                }
                 let clean = segment.filter { $0.isLetter || $0.isNumber }
                 // 4-letter brands get digit-substitution typosquats
                 // too (c1bc, k0ho); other edits still need 5+.

@@ -746,6 +746,41 @@ enum RulesSelfTest {
              subject: "Act now: two-for-one Tuesdays", expectTrash: false),
         Case(name: "CIBC", email: "someone@gmail.com",
              subject: "Dinner on Saturday?", expectTrash: false),
+        // Round 8 (Claude final): regional brand stores, SaaS
+        // tenants, surname domains, transactional locals.
+        Case(name: "Amazon.ae", email: "dispatch@amazon.ae",
+             subject: "Your order has shipped", expectTrash: false),
+        Case(name: "Amazon", email: "dispatch@amazon.sa",
+             subject: "Payment declined: update your card", expectTrash: false),
+        Case(name: "Amazon", email: "dispatch@amazon.eg",
+             subject: "Re: Your order", expectTrash: false),
+        Case(name: "Kraken Support", email: "support@kraken.freshdesk.com",
+             subject: "Re: Account locked", expectTrash: false),
+        Case(name: "Appel Law", email: "info@appel-law.com",
+             subject: "Re: Your file", expectTrash: false),
+        Case(name: "Norton Service", email: "office@norton-service.ca",
+             subject: "Your furnace appointment is confirmed", expectTrash: false),
+        Case(name: "Events", email: "rsvp-20241@venue.example.ca",
+             subject: "Act now: early bird tickets", expectTrash: false),
+        Case(name: "Marketing", email: "mktg-10045@shop.example.ca",
+             subject: "Welcome offer inside", expectTrash: false),
+        Case(name: "J Doe", email: "j.doe.2019.12345@example.ca",
+             subject: "Re: Hello", expectTrash: false),
+        Case(name: "Clinic", email: "780.555.1234@clinic.example.ca",
+             subject: "Re: Your appointment", expectTrash: false),
+        Case(name: "Mirror", email: "hello@mirror.xyz",
+             subject: "Account locked: too many sign-in attempts", expectTrash: false),
+        Case(name: "Paragraph", email: "hello@paragraph.xyz",
+             subject: "Your account will be deleted in 30 days", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal.io",
+             subject: "Your order has shipped", expectTrash: false),
+        // Scams that must still trash after round 8.
+        Case(name: "PayPal", email: "service@paypal.us",
+             subject: "Account locked: verify now", expectTrash: true),
+        Case(name: "PayPal", email: "service@paypal.io",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "Spinrise", email: "promo@lemonriver.xyz",
+             subject: "Free spins waiting: claim your casino bonus", expectTrash: true),
     ]
 
     /// Returns failure descriptions; empty means all passed.
@@ -765,6 +800,23 @@ enum RulesSelfTest {
                 failures.append(
                     "\(testCase.name) <\(testCase.email)> \"\(testCase.subject)\": " +
                     "expected trash=\(testCase.expectTrash), got \(verdict)")
+            }
+        }
+        // Exact-address allowlist wins on personal domains too:
+        // a brand-named free-mail sender the user exempted.
+        let exempt = RulesEngine(allowlist:
+            Set(RulesEngine.defaultAllowlist).union(
+                ["fixitshopyeg@gmail.com", "bob.norton@gmail.com"]))
+        for (name, email, subject) in [
+            ("Apple Store", "fixitshopyeg@gmail.com", "Your repair update"),
+            ("Norton", "bob.norton@gmail.com", "Gift for mom")
+        ] {
+            let header = MessageHeader(
+                id: "selftest", accountID: UUID(), folder: "Inbox",
+                folderKey: "Inbox", fromName: name, fromEmail: email,
+                subject: subject, date: nil)
+            if case .trash = exempt.classify(header) {
+                failures.append("Exact-address allowlist failed: \(email)")
             }
         }
         // Demo mailboxes: known scams trashed, known legit kept.

@@ -32,16 +32,16 @@ final class AppState: ObservableObject {
             // One-time merge of new safety defaults on upgrade, so an
             // allowlist saved by an older version gains newly protected
             // domains. User removals after this merge stick.
-            if defaults.bool(forKey: "allowlistMerged107") {
+            if defaults.bool(forKey: "allowlistMerged108") {
                 allowlist = saved
             } else {
                 allowlist = Array(Set(saved).union(RulesEngine.defaultAllowlist)).sorted()
-                defaults.set(true, forKey: "allowlistMerged107")
+                defaults.set(true, forKey: "allowlistMerged108")
             }
         } else {
             // Fresh install already has current defaults; mark the
             // merge done so later user removals stick.
-            defaults.set(true, forKey: "allowlistMerged107")
+            defaults.set(true, forKey: "allowlistMerged108")
         }
         loadAccounts()
         loadActivity()
@@ -382,6 +382,11 @@ final class AppState: ObservableObject {
             do {
                 let headers = try await service.fetchHeaders(account: account, scanDays: scanDays)
                 result.scanned = headers.count
+                // Classify off the main thread: a thousand headers
+                // of phrase matching must not freeze the UI.
+                let verdicts = await Task.detached(priority: .userInitiated) {
+                    headers.map { engine.classify($0) }
+                }.value
                 // Trash failures are surfaced by kind, and the account
                 // stops instead of hammering: sign-in problems and
                 // rate limits will fail every remaining message the
@@ -390,14 +395,14 @@ final class AppState: ObservableObject {
                 var trashFailures = 0
                 var consecutiveNetworkFailures = 0
                 var stopReason: String?
-                for header in headers {
+                for (header, verdict) in zip(headers, verdicts) {
                     if stopReason != nil { break }
                     if Task.isCancelled {
                         cancelled = true
                         stopReason = "Clean was cancelled."
                         break
                     }
-                    switch engine.classify(header) {
+                    switch verdict {
                     case .trash(let category, _):
                         cleaningStatus = "Trashing scam mail in \(account.displayName)..."
                         do {
@@ -407,6 +412,7 @@ final class AppState: ObservableObject {
                             if moved {
                                 result.trashed.append(ResultItem(
                                     sender: header.senderDisplay,
+                                    senderEmail: header.fromEmail,
                                     subject: header.subject,
                                     category: category,
                                     folder: header.folder))
@@ -450,6 +456,7 @@ final class AppState: ObservableObject {
                     case .borderline(let reason):
                         result.borderline.append(ResultItem(
                             sender: header.senderDisplay,
+                            senderEmail: header.fromEmail,
                             subject: header.subject,
                             category: reason,
                             folder: header.folder))
@@ -526,6 +533,16 @@ final class AppState: ObservableObject {
         activity = []
         lastRun = nil
         saveActivity()
+    }
+
+    /// Exact-address exemption from the results list. Wins over
+    /// every rule, including on personal and Hide My Email domains.
+    func neverTrash(senderEmail: String) {
+        let email = senderEmail.lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard email.contains("@"), !allowlist.contains(email) else { return }
+        allowlist.append(email)
+        allowlist.sort()
     }
 
     func resetAllowlist() {

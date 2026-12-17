@@ -66,13 +66,16 @@ struct SettingsView: View {
 
     private var allowlistCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            sectionTitle("Never trash these domains", icon: "shield.fill")
-            Text("Mail from these domains is always left alone, even in " +
-                 "Spam or Junk. Add a domain if a real sender ever gets flagged.")
+            sectionTitle("Never trash these senders", icon: "shield.fill")
+            Text("Mail from these domains is left alone, even in Spam " +
+                 "or Junk. An exact address (name@example.com) is " +
+                 "always left alone, on any domain. Forwarded Hide My " +
+                 "Email mail (icloud.com, me.com, mac.com) is still " +
+                 "checked, because it carries the original sender.")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.75))
             HStack(spacing: 10) {
-                TextField("example.com", text: $newAllowlistDomain)
+                TextField("example.com or name@example.com", text: $newAllowlistDomain)
                     .autocapitalization(.none)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -226,7 +229,7 @@ struct SettingsView: View {
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("About", icon: "info.circle.fill")
-            Text("MailSweep 1.0.1 | Copyright (c) 2026 c12n Apps")
+            Text("MailSweep 1.0.8 | Copyright (c) 2026 c12n Apps")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.8))
             Text("Cleaning runs entirely on this iPhone. Passwords are never " +
