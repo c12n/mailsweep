@@ -32,16 +32,16 @@ final class AppState: ObservableObject {
             // One-time merge of new safety defaults on upgrade, so an
             // allowlist saved by an older version gains newly protected
             // domains. User removals after this merge stick.
-            if defaults.bool(forKey: "allowlistMerged105") {
+            if defaults.bool(forKey: "allowlistMerged106") {
                 allowlist = saved
             } else {
                 allowlist = Array(Set(saved).union(RulesEngine.defaultAllowlist)).sorted()
-                defaults.set(true, forKey: "allowlistMerged105")
+                defaults.set(true, forKey: "allowlistMerged106")
             }
         } else {
             // Fresh install already has current defaults; mark the
             // merge done so later user removals stick.
-            defaults.set(true, forKey: "allowlistMerged105")
+            defaults.set(true, forKey: "allowlistMerged106")
         }
         loadAccounts()
         loadActivity()
@@ -95,15 +95,11 @@ final class AppState: ObservableObject {
                 OAuthTokens.delete(accountID: account.id)
                 throw MailSweepError.message("\(profile.email) is already linked.")
             }
-            // A placeholder from an earlier sign-in of the same
-            // mailbox is replaced, not duplicated.
-            for stale in accounts where stale.provider == provider &&
-                stale.needsProfile == true {
-                OAuthTokens.delete(accountID: stale.id)
-            }
-            accounts.removeAll {
-                $0.provider == provider && $0.needsProfile == true
-            }
+            // Pending placeholders for other mailboxes of this
+            // provider are kept: only a placeholder that resolves
+            // to this same email is deduplicated, in
+            // completePendingProfiles. Deleting provider-wide here
+            // destroyed a different mailbox's saved sign-in.
             account.email = profile.email
             account.displayName = profile.name
         } catch let error as MailSweepError {
@@ -113,9 +109,15 @@ final class AppState: ObservableObject {
             // Auth failures are not transient: keeping them would
             // leave a zombie placeholder that can never complete.
             switch error {
-            case .authFailed, .reauthRequired, .unauthorized, .notConfigured:
+            case .authFailed, .reauthRequired, .unauthorized:
                 OAuthTokens.delete(accountID: account.id)
                 throw error
+            case .notConfigured(let text):
+                // Setup problem (for example Gmail API not enabled):
+                // keep the sign-in so enabling it finishes setup
+                // without signing in again.
+                try keepPlaceholder(account, message: text +
+                    " Your sign-in is saved; MailSweep will finish setup automatically before the next Clean.")
             default:
                 break
             }
@@ -133,20 +135,16 @@ final class AppState: ObservableObject {
     /// Keeps a completed sign-in whose profile fetch failed: saved
     /// tokens plus a placeholder that completes before the next
     /// Clean. Replaces any older placeholder for the provider.
-    private func keepPlaceholder(_ account: MailAccount) throws {
+    private func keepPlaceholder(_ account: MailAccount,
+                                 message: String? = nil) throws {
         var placeholder = account
         placeholder.displayName = "Finishing sign-in"
         placeholder.needsProfile = true
-        for stale in accounts where stale.provider == account.provider &&
-            stale.needsProfile == true {
-            OAuthTokens.delete(accountID: stale.id)
-        }
-        accounts.removeAll {
-            $0.provider == account.provider && $0.needsProfile == true
-        }
+        // Multiple placeholders can coexist (different mailboxes of
+        // the same provider). Only same-email resolution dedupes.
         accounts.append(placeholder)
         saveAccounts()
-        throw MailSweepError.message(
+        throw MailSweepError.message(message ??
             "Signed in, but fetching your profile failed. Your sign-in is saved; MailSweep will finish setup automatically before the next Clean.")
     }
 
@@ -172,7 +170,11 @@ final class AppState: ObservableObject {
 
     /// Completes placeholder accounts whose profile fetch failed at
     /// sign-in time, using the saved tokens.
-    func completePendingProfiles() async {
+    /// Returns user-facing messages for placeholders that cannot
+    /// complete (permanent auth failure removed, setup problem).
+    @discardableResult
+    func completePendingProfiles() async -> [AccountCleanResult] {
+        var problems: [AccountCleanResult] = []
         // Snapshot first: accounts can shrink during the await
         // (account removed, demo toggled), so indices captured
         // before a suspension must never be reused after it.
@@ -180,9 +182,40 @@ final class AppState: ObservableObject {
         for account in pending {
             let oauthProvider: OAuthProvider =
                 account.provider == .gmail ? .google : .microsoft
-            guard let profile = try? await Self.fetchProfile(
-                provider: account.provider, oauthProvider: oauthProvider,
-                accountID: account.id) else { continue }
+            let profile: (email: String, name: String)
+            do {
+                profile = try await Self.fetchProfile(
+                    provider: account.provider, oauthProvider: oauthProvider,
+                    accountID: account.id)
+            } catch let error as MailSweepError {
+                switch error {
+                case .reauthRequired, .authFailed, .unauthorized:
+                    // Permanent: tokens are dead (TokenRefresher may
+                    // already have wiped them). Remove the zombie
+                    // placeholder instead of reporting "still
+                    // pending" forever.
+                    OAuthTokens.delete(accountID: account.id)
+                    accounts.removeAll { $0.id == account.id }
+                    saveAccounts()
+                    var result = AccountCleanResult(
+                        accountEmail: account.displayName,
+                        providerRaw: account.provider.rawValue)
+                    result.error = "A saved sign-in could not be completed and was removed: " +
+                        (error.errorDescription ?? "please sign in again.")
+                    problems.append(result)
+                case .notConfigured:
+                    var result = AccountCleanResult(
+                        accountEmail: account.displayName,
+                        providerRaw: account.provider.rawValue)
+                    result.error = error.errorDescription
+                    problems.append(result)
+                default:
+                    break // transient: keep placeholder, retry next Clean
+                }
+                continue
+            } catch {
+                continue // transient network/decoding: keep placeholder
+            }
             guard let index = accounts.firstIndex(where: { $0.id == account.id })
             else { continue }
             // Same mailbox already linked: drop the placeholder and
@@ -202,12 +235,28 @@ final class AppState: ObservableObject {
             accounts[index].needsProfile = nil
             saveAccounts()
         }
+        return problems
     }
 
     /// One retry for transient profile-fetch failures right after a
     /// successful sign-in.
     private static func retryOnce<T>(_ operation: () async throws -> T) async throws -> T {
         do {
+            return try await operation()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as MailSweepError {
+            // Permanent failures never succeed on retry, and a
+            // second attempt after reauthRequired (tokens wiped)
+            // replaces the real message with a generic one.
+            switch error {
+            case .reauthRequired, .authFailed, .unauthorized,
+                 .notConfigured, .rateLimited:
+                throw error
+            default:
+                break
+            }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
             return try await operation()
         } catch {
             try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -294,13 +343,14 @@ final class AppState: ObservableObject {
             cleaningStatus = ""
         }
 
-        await completePendingProfiles()
+        let profileProblems = await completePendingProfiles()
         let engine = RulesEngine(allowlist: Set(allowlist.map { $0.lowercased() }))
         var run = CleanRun()
 
+        run.results.append(contentsOf: profileProblems)
         var cancelled = false
         for account in accounts {
-            if cancelled { break }
+            if cancelled || Task.isCancelled { break }
             cleaningAccountEmail = account.email
             cleaningStatus = "Scanning \(account.displayName)..."
             var result = AccountCleanResult(accountEmail: account.email,
@@ -333,13 +383,19 @@ final class AppState: ObservableObject {
                     case .trash(let category, _):
                         cleaningStatus = "Trashing scam mail in \(account.displayName)..."
                         do {
-                            try await service.trash(account: account, message: header)
+                            let moved = try await service.trash(
+                                account: account, message: header)
                             consecutiveNetworkFailures = 0
-                            result.trashed.append(ResultItem(
-                                sender: header.senderDisplay,
-                                subject: header.subject,
-                                category: category,
-                                folder: header.folder))
+                            if moved {
+                                result.trashed.append(ResultItem(
+                                    sender: header.senderDisplay,
+                                    subject: header.subject,
+                                    category: category,
+                                    folder: header.folder))
+                            } else {
+                                result.alreadyMoved =
+                                    (result.alreadyMoved ?? 0) + 1
+                            }
                         } catch let error as MailSweepError {
                             trashFailures += 1
                             switch error {

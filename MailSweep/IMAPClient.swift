@@ -111,6 +111,7 @@ actor IMAPConnection {
     }
 
     private func connectLocked() async throws {
+        try Task.checkCancellation()
         let tls = NWProtocolTLS.Options()
         let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
@@ -120,7 +121,10 @@ actor IMAPConnection {
         connection = conn
 
         // NWConnection can sit in .waiting forever when offline, so the
-        // connect attempt is bounded by a timeout.
+        // connect attempt is bounded by a timeout. Cancellation
+        // surfaces as CancellationError, never a bogus network error
+        // that lets the caller proceed to the next account.
+        do {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
@@ -154,6 +158,10 @@ actor IMAPConnection {
         } onCancel: {
             conn.cancel()
         }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
 
         // Server greeting; may carry capabilities. Logical line
         // reader so a literal in the greeting cannot desync.
@@ -171,6 +179,17 @@ actor IMAPConnection {
             // them as network errors so the session gets evicted and
             // the user is not told to check a correct password.
             if case .network = error { throw error }
+            // Temporary refusals (too many connections, server busy)
+            // are not bad passwords: saying so sends the user to
+            // regenerate a correct app password.
+            let text = (error.errorDescription ?? "").lowercased()
+            let temporary = ["temporary", "too many", "try again",
+                             "unavailable", "throttl", "rate limit",
+                             "server busy", "[limit]", "[unavailable]"]
+            if temporary.contains(where: { text.contains($0) }) {
+                throw MailSweepError.network(
+                    "The mail server temporarily refused sign-in (too many connections or server busy). Wait a few minutes and run Clean again. Your app password was not rejected as wrong.")
+            }
             throw MailSweepError.authFailed(
                 "Sign-in failed. Check the email address and app password. " +
                 "App passwords are generated in your account security settings, " +
@@ -380,6 +399,7 @@ actor IMAPConnection {
             throw MailSweepError.network("Not connected.")
         }
         let data = Data(text.utf8)
+        do {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
@@ -405,6 +425,10 @@ actor IMAPConnection {
         } onCancel: {
             conn.cancel()
         }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
     }
 
     private func receiveMore() async throws {
@@ -413,7 +437,9 @@ actor IMAPConnection {
         }
         // Cancellation tears the socket down so an in-flight receive
         // cannot hang past the caller's cancellation.
-        let chunk: Data = try await withTaskCancellationHandler {
+        let chunk: Data
+        do {
+        chunk = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
             let gate = ResumeGate()
             let timeout = DispatchWorkItem {
@@ -442,6 +468,10 @@ actor IMAPConnection {
             }
         } onCancel: {
             conn.cancel()
+        }
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw error
         }
         buffer.append(chunk)
     }
@@ -752,6 +782,7 @@ actor IMAPService: MailService {
     }
     private var sessions: [UUID: Session] = [:]
     private var opening: [UUID: Task<Session, Error>] = [:]
+    private var openingWaiters: [UUID: Int] = [:]
 
     init(provider: Provider) {
         switch provider {
@@ -768,6 +799,9 @@ actor IMAPService: MailService {
     }
 
     func disconnect() async {
+        for task in opening.values { task.cancel() }
+        opening = [:]
+        openingWaiters = [:]
         for session in sessions.values {
             await session.connection.disconnect()
         }
@@ -780,25 +814,45 @@ actor IMAPService: MailService {
         if let session = sessions.removeValue(forKey: accountID) {
             await session.connection.disconnect()
         }
+        opening[accountID]?.cancel()
         opening[accountID] = nil
+        openingWaiters[accountID] = nil
     }
 
     private func open(account: MailAccount) async throws -> Session {
         if let existing = sessions[account.id] { return existing }
+        try Task.checkCancellation()
         // Concurrent first-open shares one connection attempt; actor
-        // reentrancy must not leak or overwrite sockets.
+        // reentrancy must not leak or overwrite sockets. The shared
+        // task is unstructured, so caller cancellation is forwarded
+        // explicitly when this is the only waiter: cancelling Clean
+        // during connect/login must not stall for the full
+        // connect+read timeouts.
+        let task: Task<Session, Error>
         if let inFlight = opening[account.id] {
-            return try await inFlight.value
+            task = inFlight
+        } else {
+            task = Task<Session, Error> { try await self.openFresh(account: account) }
+            opening[account.id] = task
         }
-        let task = Task<Session, Error> { try await self.openFresh(account: account) }
-        opening[account.id] = task
-        do {
-            let session = try await task.value
-            opening[account.id] = nil
-            return session
-        } catch {
-            opening[account.id] = nil
-            throw error
+        openingWaiters[account.id, default: 0] += 1
+        defer {
+            openingWaiters[account.id, default: 1] -= 1
+            if openingWaiters[account.id] == 0 {
+                openingWaiters[account.id] = nil
+                opening[account.id] = nil
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task { await self.cancelOpeningIfSoleWaiter(accountID: account.id) }
+        }
+    }
+
+    private func cancelOpeningIfSoleWaiter(accountID: UUID) {
+        if (openingWaiters[accountID] ?? 0) <= 1 {
+            opening[accountID]?.cancel()
         }
     }
 
@@ -858,9 +912,10 @@ actor IMAPService: MailService {
         return all
     }
 
-    func trash(account: MailAccount, message: MessageHeader) async throws {
+    func trash(account: MailAccount, message: MessageHeader) async throws -> Bool {
         do {
             try await trashInner(account: account, message: message)
+            return true
         } catch let error as MailSweepError {
             if case .network = error { await evict(accountID: account.id) }
             throw error

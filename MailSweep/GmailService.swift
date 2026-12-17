@@ -31,17 +31,19 @@ struct GmailService: MailService {
         }
     }
 
-    func trash(account: MailAccount, message: MessageHeader) async throws {
+    func trash(account: MailAccount, message: MessageHeader) async throws -> Bool {
         guard message.accountID == account.id else {
             throw MailSweepError.message(
                 "Message belongs to a different account; nothing was moved.")
         }
-        try await OAuthSession.withValidToken(provider: .google, accountID: account.id) { token in
+        return try await OAuthSession.withValidToken(provider: .google, accountID: account.id) { token in
             do {
-                _ = try await post("\(base)/messages/\(message.id)/trash", token: token)
+                _ = try await post("\(base)/messages/\(Self.pathEncoded(message.id))/trash", token: token)
+                return true
             } catch MailSweepError.httpStatus(404) {
-                // Already gone (deleted in another client): the goal
-                // state is reached, not a failure.
+                // Already gone (deleted in another client): not a
+                // failure, but not trashed by this run either.
+                return false
             }
         }
     }
@@ -68,7 +70,9 @@ struct GmailService: MailService {
                         "Gmail returned the same page twice. Nothing was changed; run Clean again.")
                 }
             }
-            var components = URLComponents(string: "\(base)/messages")!
+            guard var components = URLComponents(string: "\(base)/messages") else {
+                throw MailSweepError.message("Bad Gmail URL.")
+            }
             components.queryItems = [
                 URLQueryItem(name: "q", value: query),
                 URLQueryItem(name: "maxResults", value: "100"),
@@ -78,7 +82,10 @@ struct GmailService: MailService {
             if let pageToken = pageToken {
                 components.queryItems?.append(URLQueryItem(name: "pageToken", value: pageToken))
             }
-            let data = try await get(components.url!.absoluteString, token: token)
+            guard let listURL = components.url else {
+                throw MailSweepError.message("Bad Gmail URL.")
+            }
+            let data = try await get(listURL.absoluteString, token: token)
             struct ListResponse: Decodable {
                 struct Ref: Decodable { var id: String }
                 var messages: [Ref]?
@@ -120,7 +127,10 @@ struct GmailService: MailService {
 
     private func fetchOne(token: String, id: String,
                           accountID: UUID, folder: String) async throws -> MessageHeader? {
-        var components = URLComponents(string: "\(base)/messages/\(id)")!
+        guard var components = URLComponents(
+            string: "\(base)/messages/\(Self.pathEncoded(id))") else {
+            throw MailSweepError.message("Bad Gmail message id.")
+        }
         components.queryItems = [
             URLQueryItem(name: "format", value: "metadata"),
             URLQueryItem(name: "metadataHeaders", value: "From"),
@@ -129,7 +139,10 @@ struct GmailService: MailService {
         ]
         let data: Data
         do {
-            data = try await get(components.url!.absoluteString, token: token)
+            guard let messageURL = components.url else {
+                throw MailSweepError.message("Bad Gmail message id.")
+            }
+            data = try await get(messageURL.absoluteString, token: token)
         } catch MailSweepError.httpStatus(404) {
             // Deleted between list and fetch: skip it, never abort scan.
             return nil
@@ -159,6 +172,14 @@ struct GmailService: MailService {
             subject: HeaderParsing.decodeMIME(value("Subject")), date: date)
     }
 
+    /// Server-supplied ids are percent-encoded for the path, never
+    /// interpolated raw (a crafted id must not reshape the URL).
+    static func pathEncoded(_ id: String) -> String {
+        id.addingPercentEncoding(
+            withAllowedCharacters: .urlPathAllowed
+                .subtracting(CharacterSet(charactersIn: "/"))) ?? id
+    }
+
     private func get(_ urlString: String, token: String) async throws -> Data {
         guard let url = URL(string: urlString) else { throw MailSweepError.message("Bad URL.") }
         var request = URLRequest(url: url)
@@ -175,12 +196,35 @@ struct GmailService: MailService {
     }
 
     private func perform(_ request: URLRequest) async throws -> Data {
-        // 429 / rate-limit 403: back off and retry a few times instead
-        // of aborting the whole scan.
+        // Bounded retries for rate limits and transient 5xx /
+        // network failures. Raw URLError must never escape: it
+        // bypassed cleanAll's stop-after-3 network rule and left
+        // every remaining candidate waiting out a 60s timeout.
         var attempt = 0
         while true {
             attempt += 1
-            let (data, response) = try await URLSession.shared.data(for: request)
+            var timedRequest = request
+            timedRequest.timeoutInterval = 30
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: timedRequest)
+            } catch let error as URLError {
+                if error.code == .cancelled || Task.isCancelled {
+                    throw CancellationError()
+                }
+                let transient: [URLError.Code] = [
+                    .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                    .cannotConnectToHost, .dnsLookupFailed, .resourceUnavailable
+                ]
+                if transient.contains(error.code) && attempt <= 3 {
+                    try await Task.sleep(
+                        nanoseconds: UInt64(attempt * attempt) * 1_000_000_000)
+                    continue
+                }
+                throw MailSweepError.network(
+                    "Gmail connection problem: \(error.localizedDescription)")
+            }
             guard let http = response as? HTTPURLResponse else {
                 throw MailSweepError.network("No response from Gmail.")
             }
@@ -197,20 +241,25 @@ struct GmailService: MailService {
                   bodyText.contains("userRateLimitExceeded") ||
                   bodyText.contains("quotaExceeded") ||
                   bodyText.contains("dailyLimitExceeded")))
-            if rateLimited {
+            let transientServer = [500, 502, 503, 504].contains(http.statusCode)
+            if rateLimited || transientServer {
                 if attempt <= 3 {
                     // Retry-After is server-controlled input: a
                     // negative, NaN, infinite or huge value must never
                     // reach UInt64(delay * 1e9) (crash) or hang the
                     // clean. Valid values clamp to 1...30 seconds;
-                    // anything beyond the cap fails fast as a rate
-                    // limit instead of sleeping.
+                    // anything beyond the cap fails fast instead of
+                    // sleeping.
                     var delay = Double(attempt * attempt)
                     if let raw = http.value(forHTTPHeaderField: "Retry-After"),
                        let parsed = Double(raw), parsed.isFinite {
                         if parsed > 30 {
-                            throw MailSweepError.rateLimited(
-                                "Gmail rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                            if rateLimited {
+                                throw MailSweepError.rateLimited(
+                                    "Gmail rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                            }
+                            throw MailSweepError.network(
+                                "Gmail is temporarily unavailable (error \(http.statusCode)). Wait a few minutes and run Clean again.")
                         }
                         delay = min(max(parsed, 1), 30)
                     }
@@ -218,8 +267,23 @@ struct GmailService: MailService {
                         nanoseconds: UInt64(delay * 1_000_000_000))
                     continue
                 }
-                throw MailSweepError.rateLimited(
-                    "Gmail rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                if rateLimited {
+                    throw MailSweepError.rateLimited(
+                        "Gmail rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                }
+                throw MailSweepError.network(
+                    "Gmail is temporarily unavailable (error \(http.statusCode)). Wait a few minutes and run Clean again.")
+            }
+            if http.statusCode == 403 &&
+                (bodyText.contains("SERVICE_DISABLED") ||
+                 bodyText.contains("accessNotConfigured") ||
+                 bodyText.contains("has not been used in project") ||
+                 bodyText.contains("API has not been used")) {
+                // Gmail API switched off in the user's Cloud project.
+                // This is setup, not missing permission: telling the
+                // user to remove and re-sign-in loops forever.
+                throw MailSweepError.notConfigured(
+                    "The Gmail API is not enabled in your Google Cloud project. Enable it in Google Cloud Console (APIs and Services, Gmail API), then run Clean again. No need to remove the account.")
             }
             if http.statusCode == 403 {
                 // Distinguish quota (handled above) from missing scope:
@@ -281,6 +345,19 @@ enum HeaderParsing {
 
     /// Removes RFC 5322 parenthesized comments (nested, backslash
     /// escapes honored), replacing each with a space.
+    /// An unclosed quote (24" Monitor) must not swallow the rest of
+    /// the header: quote tracking only applies when quotes balance.
+    private static func quotesBalanced(_ text: String) -> Bool {
+        var count = 0
+        var escaped = false
+        for char in text {
+            if escaped { escaped = false; continue }
+            if char == "\\" { escaped = true; continue }
+            if char == "\"" { count += 1 }
+        }
+        return count % 2 == 0
+    }
+
     private static func stripComments(_ text: String) -> String {
         // Only balanced comments are stripped. An unmatched "("
         // (including one produced by RFC 2047 decoding) is literal
@@ -291,6 +368,7 @@ enum HeaderParsing {
         var comment = ""
         var escaped = false
         var inQuotes = false
+        let trackQuotes = quotesBalanced(text)
         for char in text {
             if depth > 0 {
                 comment.append(char)
@@ -323,7 +401,7 @@ enum HeaderParsing {
                 continue
             }
             if char == "\"" {
-                inQuotes.toggle()
+                if trackQuotes { inQuotes.toggle() }
                 result.append(char)
                 continue
             }
@@ -345,6 +423,7 @@ enum HeaderParsing {
     /// contains "@".
     private static func lastAnglePair(_ text: String)
         -> (open: String.Index, email: String)? {
+        let trackQuotes = quotesBalanced(text)
         var inQuotes = false
         var escaped = false
         var openIndex: String.Index?
@@ -357,7 +436,7 @@ enum HeaderParsing {
             } else if char == "\\" {
                 escaped = true
             } else if char == "\"" {
-                inQuotes.toggle()
+                if trackQuotes { inQuotes.toggle() }
             } else if !inQuotes && char == "<" {
                 openIndex = index
             } else if !inQuotes && char == ">", let open = openIndex {

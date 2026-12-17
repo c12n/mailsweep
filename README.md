@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.5</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
+  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.6</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
 </p>
 
-`v1.0.5` · Fifth round of safety hardening after multi-model code review: Outlook sign-in sends the scope Microsoft requires, a profile-fetch network error can no longer orphan a completed sign-in or crash setup completion, hyphenated real businesses (red-apple.ca, norton-healthcare.org) and short-prefix transactional senders (otp-12345@) are kept, brand registrations on generic TLDs (paypal.io) still trash, and pagination caps stop cleanly instead of aborting sparse scans. The 214-case false-positive test suite passes in the simulator on iOS 27.
+`v1.0.6` · Sixth round of safety hardening after multi-model code review: IMAP cancellation no longer stalls or leaks into the next account, consonant transactional senders (sms-12345@) and hyphenated real businesses (star-link.com, mcafee-law.com) are kept, official secondary domains (paypal-communication.com, royalbank.com, mysunlife.ca, aeroplan.ca) align, Hide My Email relay addresses decode to the original sender for allowlist protection, dead sign-in placeholders are removed instead of reported forever, multiple pending sign-ins no longer delete each other, Gmail and Outlook network errors retry transient failures and never escape raw, and already-moved mail is reported separately instead of counted as trashed. The 260-case false-positive test suite passes in the simulator on iOS 27.
 
 ---
 

@@ -104,12 +104,12 @@ struct OutlookService: MailService {
         return all
     }
 
-    func trash(account: MailAccount, message: MessageHeader) async throws {
+    func trash(account: MailAccount, message: MessageHeader) async throws -> Bool {
         guard message.accountID == account.id else {
             throw MailSweepError.message(
                 "Message belongs to a different account; nothing was moved.")
         }
-        try await OAuthSession.withValidToken(provider: .microsoft, accountID: account.id) { token in
+        return try await OAuthSession.withValidToken(provider: .microsoft, accountID: account.id) { token in
             // urlPathAllowed leaves "/" unescaped, which would split
             // the Graph path. Encode everything except unreserved chars.
             var pathAllowed = CharacterSet.alphanumerics
@@ -120,8 +120,10 @@ struct OutlookService: MailService {
                 _ = try await postJSON("\(base)/me/messages/\(encodedID)/move",
                                        token: token,
                                        body: ["destinationId": "deleteditems"])
+                return true
             } catch MailSweepError.httpStatus(404) {
-                // Already gone: goal state reached, not a failure.
+                // Already gone: not a failure, not trashed by us.
+                return false
             }
         }
     }
@@ -144,13 +146,36 @@ struct OutlookService: MailService {
     }
 
     private func perform(_ request: URLRequest) async throws -> Data {
-        // 429: honor Retry-After with the same validation as Gmail
-        // (finite, clamped 1...30s, beyond cap fails fast), retry a
-        // few times instead of aborting or hammering Graph.
+        // Bounded retries for 429 and transient 5xx / network
+        // failures, Retry-After validated like Gmail (finite,
+        // clamped 1...30s, beyond cap fails fast). Raw URLError
+        // must never escape: it bypassed cleanAll's stop-after-3
+        // network rule.
         var attempt = 0
         while true {
             attempt += 1
-            let (data, response) = try await URLSession.shared.data(for: request)
+            var timedRequest = request
+            timedRequest.timeoutInterval = 30
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: timedRequest)
+            } catch let error as URLError {
+                if error.code == .cancelled || Task.isCancelled {
+                    throw CancellationError()
+                }
+                let transient: [URLError.Code] = [
+                    .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                    .cannotConnectToHost, .dnsLookupFailed, .resourceUnavailable
+                ]
+                if transient.contains(error.code) && attempt <= 3 {
+                    try await Task.sleep(
+                        nanoseconds: UInt64(attempt * attempt) * 1_000_000_000)
+                    continue
+                }
+                throw MailSweepError.network(
+                    "Outlook connection problem: \(error.localizedDescription)")
+            }
             guard let http = response as? HTTPURLResponse else {
                 throw MailSweepError.network("No response from Microsoft Graph.")
             }
@@ -160,14 +185,19 @@ struct OutlookService: MailService {
             if http.statusCode == 404 {
                 throw MailSweepError.httpStatus(404)
             }
-            if http.statusCode == 429 {
+            let transientServer = [500, 502, 503, 504].contains(http.statusCode)
+            if http.statusCode == 429 || transientServer {
                 if attempt <= 3 {
                     var delay = Double(attempt * attempt)
                     if let raw = http.value(forHTTPHeaderField: "Retry-After"),
                        let parsed = Double(raw), parsed.isFinite {
                         if parsed > 30 {
-                            throw MailSweepError.rateLimited(
-                                "Outlook rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                            if http.statusCode == 429 {
+                                throw MailSweepError.rateLimited(
+                                    "Outlook rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                            }
+                            throw MailSweepError.network(
+                                "Outlook is temporarily unavailable (error \(http.statusCode)). Wait a few minutes and run Clean again.")
                         }
                         delay = min(max(parsed, 1), 30)
                     }
@@ -175,8 +205,12 @@ struct OutlookService: MailService {
                         nanoseconds: UInt64(delay * 1_000_000_000))
                     continue
                 }
-                throw MailSweepError.rateLimited(
-                    "Outlook rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                if http.statusCode == 429 {
+                    throw MailSweepError.rateLimited(
+                        "Outlook rate limit reached. Wait a few minutes and run Clean again. Nothing was changed.")
+                }
+                throw MailSweepError.network(
+                    "Outlook is temporarily unavailable (error \(http.statusCode)). Wait a few minutes and run Clean again.")
             }
             if http.statusCode == 403 {
                 throw MailSweepError.authFailed(

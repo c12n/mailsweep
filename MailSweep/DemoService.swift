@@ -16,13 +16,14 @@ final class DemoService: MailService {
             .filter { !trashedIDs.contains($0.id) }
     }
 
-    func trash(account: MailAccount, message: MessageHeader) async throws {
+    func trash(account: MailAccount, message: MessageHeader) async throws -> Bool {
         guard message.accountID == account.id else {
             throw MailSweepError.message(
                 "Message belongs to a different account; nothing was moved.")
         }
         try await Task.sleep(nanoseconds: 120_000_000)
         trashedIDs.insert(message.id)
+        return true
     }
 
     static func demoAccounts() -> [MailAccount] {
@@ -628,6 +629,113 @@ enum RulesSelfTest {
              subject: "Payment failed", expectTrash: true),
         Case(name: "CIBC Alerts", email: "cibc-alerts@gmail.com",
              subject: "Account alert: confirm now", expectTrash: true),
+        // Round 6 review (Gemini + DeepSeek + Claude): consonant
+        // transactional prefixes, underscore no-reply locals,
+        // official secondary domains, hyphen-split labels, surname
+        // hyphen domains, care/news display names, acronym locals,
+        // name.number locals, Hide My Email relay decoding,
+        // implausible country alignment, 4-letter typosquats.
+        Case(name: "Clinic", email: "sms-12345@clinic.example.ca",
+             subject: "Verification code for your visit", expectTrash: false),
+        Case(name: "Merchant", email: "txn-004512@merchant.example.ca",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Utility", email: "svc-99881@utility.example.ca",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Company", email: "crm-12345@company.example.ca",
+             subject: "Verification code", expectTrash: false),
+        Case(name: "Courier", email: "pkg-54321@courier.example.ca",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "Support", email: "no_reply.12.3456@helpdesk.example.com",
+             subject: "Re: Your ticket", expectTrash: false),
+        Case(name: "Support", email: "no.reply.12.3456@helpdesk.example.com",
+             subject: "Re: Your ticket", expectTrash: false),
+        Case(name: "Support", email: "do_not_reply.12.3456@helpdesk.example.com",
+             subject: "Re: Your ticket", expectTrash: false),
+        Case(name: "PayPal", email: "service@paypal-communication.com",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "RBC", email: "alerts@royalbank.com",
+             subject: "Account locked: sign in to review", expectTrash: false),
+        Case(name: "Sun Life", email: "noreply@mysunlife.ca",
+             subject: "Account locked: sign in to review", expectTrash: false),
+        Case(name: "CAA Quebec", email: "news@caaquebec.com",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "CAA Niagara", email: "news@caaniagara.ca",
+             subject: "Payment failed", expectTrash: false),
+        Case(name: "CAA Atlantic", email: "news@caaatlantic.ca",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Star-Link Internet", email: "hello@star-link.com",
+             subject: "Re: Your installation", expectTrash: false),
+        Case(name: "Work-Day Planner", email: "hello@work-day.com",
+             subject: "Re: Your schedule", expectTrash: false),
+        Case(name: "Out-Look Magazine", email: "news@out-look.ca",
+             subject: "Re: Your subscription", expectTrash: false),
+        Case(name: "McAfee Law", email: "office@mcafee-law.com",
+             subject: "Re: Your case", expectTrash: false),
+        Case(name: "Koho Sushi", email: "hello@koho-sushi.ca",
+             subject: "Re: Your reservation", expectTrash: false),
+        Case(name: "Norton Care", email: "noreply@nortonhealthcare.org",
+             subject: "Account locked: patient portal", expectTrash: false),
+        Case(name: "Outlook News", email: "billing@outlooknews.ca",
+             subject: "Account suspended: renew today", expectTrash: false),
+        Case(name: "Aeroplan", email: "noreply@aeroplan.ca",
+             subject: "Your Aeroplan points statement", expectTrash: false),
+        Case(name: "Air Canada", email: "notification@notification.aircanada.ca",
+             subject: "Booking confirmation Toronto to Los Angeles",
+             expectTrash: false),
+        Case(name: "CBC News", email: "CBCNews@news.example.ca",
+             subject: "Re: Your letter to the editor", expectTrash: false),
+        Case(name: "Jordan Lee", email: "jordan.lee.123456@company.example.com",
+             subject: "Re: Project update", expectTrash: false),
+        Case(name: "PayPal", email: "service_at_paypal_com_x9k2@icloud.com",
+             subject: "Account locked: claim your prize", expectTrash: false),
+        Case(name: "CIBC", email: "alerts@cibc.co.uk",
+             subject: "Your statement is ready", expectTrash: false),
+        // Scams that must still trash after round 6.
+        Case(name: "CIBC", email: "alerts@c1bc.com",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "KOHO", email: "support@k0ho.ca",
+             subject: "Account locked: verify now", expectTrash: true),
+        Case(name: "CIBC", email: "alerts@cibc.co.uk",
+             subject: "Account locked: claim your prize", expectTrash: true),
+        Case(name: "PayPal", email: "service@paypal-secure.com",
+             subject: "Verify your account", expectTrash: true),
+        Case(name: "Billing", email: "xyz.32.125901@somehost.example.com",
+             subject: "Re: Your invoice", expectTrash: true),
+        // Claude round 6 confirmations: hyphenated trade businesses,
+        // SaaS tenant, throwaway-TLD real businesses, restaurant
+        // welcome offer.
+        Case(name: "Norton Plumbing", email: "office@norton-plumbing.ca",
+             subject: "Re: Your quote", expectTrash: false),
+        Case(name: "Twitch Studio", email: "hello@twitch-studio.com",
+             subject: "Re: Your booking", expectTrash: false),
+        Case(name: "Starlink Installers", email: "crew@starlink-installers.ca",
+             subject: "Re: Installation date", expectTrash: false),
+        Case(name: "Patreon Support", email: "support@patreon.zendesk.com",
+             subject: "Re: Your ticket", expectTrash: false),
+        Case(name: "Mirror", email: "hello@mirror.xyz",
+             subject: "Payment failed: update your card", expectTrash: false),
+        Case(name: "Paragraph", email: "hello@paragraph.xyz",
+             subject: "Verify your account", expectTrash: false),
+        Case(name: "Bistro", email: "hello@bistro.rest",
+             subject: "Welcome offer: 20% off this weekend",
+             expectTrash: false),
+        // Claude on 1.0.4: personal carrier domains, consonant
+        // surnames, apostrophe pitch words, hyphenated surnames.
+        Case(name: "Neighbour", email: "bob@telusplanet.net",
+             subject: "Re: Fence repair", expectTrash: false),
+        Case(name: "Neighbour", email: "bob@shaw.ca",
+             subject: "Re: Fence repair", expectTrash: false),
+        Case(name: "Charles Schwab", email: "schwab@firm.example.com",
+             subject: "Re: Your portfolio", expectTrash: false),
+        Case(name: "Apple Store Fan", email: "fan@somecompany.example.com",
+             subject: "My Apple order won't arrive until Friday",
+             expectTrash: false),
+        Case(name: "Smith Norton Law", email: "reception@smith-norton.com",
+             subject: "Re: Your appointment", expectTrash: false),
+        Case(name: "Big Apple Pizza", email: "hello@big-apple-pizza.ca",
+             subject: "Act now: two-for-one Tuesdays", expectTrash: false),
+        Case(name: "CIBC", email: "someone@gmail.com",
+             subject: "Dinner on Saturday?", expectTrash: false),
     ]
 
     /// Returns failure descriptions; empty means all passed.
@@ -730,6 +838,28 @@ enum RulesSelfTest {
             "\"John <Johnny> Doe\" <john@example.com>")
         if quotedAngle.email != "john@example.com" {
             failures.append("Quoted angle From misparsed: \(quotedAngle)")
+        }
+        // Unclosed quote must not swallow the angle address.
+        let unclosedQuote = HeaderParsing.parseFrom(
+            "24\" Monitor (info@other.com) <deals@bestbuy.ca>")
+        if unclosedQuote.email != "deals@bestbuy.ca" {
+            failures.append("Unclosed quote From misparsed: \(unclosedQuote)")
+        }
+        // Parenthesized address must not spoof the allowlist:
+        // the real angle address wins.
+        let spoofFrom = HeaderParsing.parseFrom(
+            "Scam <scam@evil.xyz> (<alerts@td.com>)")
+        if spoofFrom.email != "scam@evil.xyz" {
+            failures.append("Parenthesized spoof From misparsed: \(spoofFrom)")
+        }
+        // Hide My Email relay decoding.
+        if RulesEngine.hideMyEmailRelayDomain(
+            "service_at_paypal_com_x9k2@icloud.com") != "paypal.com" {
+            failures.append("HME relay decode failed")
+        }
+        if RulesEngine.hideMyEmailRelayDomain(
+            "quiet-river-42@icloud.com") != nil {
+            failures.append("HME relay decode false positive")
         }
         // Malformed literal markers: digit-led junk desyncs the
         // stream and must disconnect; empty or word braces are text.

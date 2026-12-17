@@ -96,6 +96,9 @@ struct AccountCleanResult: Codable, Identifiable, Hashable {
     var providerRaw: String
     var scanned: Int = 0
     var trashed: [ResultItem] = []
+    /// Messages already gone when trash was attempted (404): not
+    /// counted as trashed by this run.
+    var alreadyMoved: Int? = nil
     var borderline: [ResultItem] = []
     var error: String?
 
@@ -150,5 +153,7 @@ enum MailSweepError: LocalizedError {
 /// Trash always means "move to Trash / Deleted Items", never permanent delete.
 protocol MailService {
     func fetchHeaders(account: MailAccount, scanDays: Int) async throws -> [MessageHeader]
-    func trash(account: MailAccount, message: MessageHeader) async throws
+    /// Returns true when this call moved the message, false when it
+    /// was already gone (404) and must not be reported as trashed.
+    func trash(account: MailAccount, message: MessageHeader) async throws -> Bool
 }

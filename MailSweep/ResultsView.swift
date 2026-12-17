@@ -67,7 +67,9 @@ struct ResultsView: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text("\(result.scanned) scanned | \(result.trashed.count) trashed | \(result.borderline.count) left alone")
+                    Text("\(result.scanned) scanned | \(result.trashed.count) trashed | \(result.borderline.count) left alone" +
+                         ((result.alreadyMoved ?? 0) > 0
+                          ? " | \(result.alreadyMoved ?? 0) already moved" : ""))
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.65))
                 }

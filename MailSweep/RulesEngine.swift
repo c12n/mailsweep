@@ -77,7 +77,10 @@ struct RulesEngine {
         "zendesk.com", "myworkdayjobs.com", "greenhouse.io",
         "lever.co", "icims.com",
         "tdcanadatrust.com", "scotiaonline.com",
-        "bmoinvestorline.com", "office.com"
+        "bmoinvestorline.com", "office.com",
+        "paypal-communication.com", "royalbank.com", "mysunlife.ca",
+        "caaquebec.com", "caaniagara.ca", "caaatlantic.ca",
+        "aeroplan.ca"
     ]
 
     /// Personal/free-mail domains. Mail from these is protected: a keyword
@@ -91,6 +94,7 @@ struct RulesEngine {
         "gmail.com", "googlemail.com", "outlook.com", "hotmail.com",
         "live.com", "msn.com", "yahoo.com", "yahoo.ca", "ymail.com",
         "aol.com", "protonmail.com", "proton.me", "shaw.ca", "telus.net",
+        "telusplanet.net",
         "bell.net", "sympatico.ca"
     ]
 
@@ -112,8 +116,9 @@ struct RulesEngine {
     // whole words/phrases only.
     private static let brands: [(name: String, domains: [String])] = [
         ("sobeys", ["sobeys.com", "sobeys.ca"]),
-        ("caa", ["caa.ca", "caasco.com", "ama.ab.ca", "bcaa.com"]),
-        ("sun life", ["sunlife.ca", "sunlife.com"]),
+        ("caa", ["caa.ca", "caasco.com", "ama.ab.ca", "bcaa.com",
+                 "caaquebec.com", "caaniagara.ca", "caaatlantic.ca"]),
+        ("sun life", ["sunlife.ca", "sunlife.com", "mysunlife.ca"]),
         ("amazon", ["amazon.ca", "amazon.com", "amazon.co.uk", "amazonaws.com",
                     "amazon.de", "amazon.fr", "amazon.jobs"]),
         ("apple", ["apple.com", "apple.ca", "icloud.com", "me.com", "mac.com",
@@ -126,22 +131,22 @@ struct RulesEngine {
         ("outlook", ["microsoft.com", "microsoft.ca", "microsoftonline.com",
                      "outlook.com", "live.com", "hotmail.com"]),
         ("paypal", ["paypal.com", "paypal.ca", "paypalobjects.com",
-                    "paypal.co.uk", "paypal.me"]),
+                    "paypal.co.uk", "paypal.me", "paypal-communication.com"]),
         ("netflix", ["netflix.com"]),
         ("mcafee", ["mcafee.com"]),
         ("norton", ["norton.com", "nortonrosefulbright.com"]),
         ("td bank", ["td.com", "tdbank.com", "tdinsurance.com", "tdcanadatrust.com"]),
         ("cibc", ["cibc.com", "cibc.ca"]),
         ("scotiabank", ["scotiabank.com", "scotiabank.ca", "scotiaonline.com"]),
-        ("rbc", ["rbc.com", "rbcroyalbank.com"]),
+        ("rbc", ["rbc.com", "rbcroyalbank.com", "royalbank.com"]),
         ("bmo", ["bmo.com", "bmoinvestorline.com"]),
         ("canada post", ["canadapost.ca", "canadapost-postescanada.ca"]),
         ("cra", ["cra-arc.gc.ca", "canada.ca"]),
         ("canada revenue agency", ["cra-arc.gc.ca", "canada.ca"]),
         ("revenue agency", ["cra-arc.gc.ca", "canada.ca"]),
         ("interac", ["interac.ca"]),
-        ("aeroplan", ["aeroplan.com", "aircanada.com", "aircanada.ca"]),
-        ("air canada", ["aircanada.com", "aircanada.ca"]),
+        ("aeroplan", ["aeroplan.com", "aeroplan.ca", "aircanada.com", "aircanada.ca"]),
+        ("air canada", ["aircanada.com", "aircanada.ca", "aeroplan.ca"]),
         ("linkedin", ["linkedin.com"]),
         ("patreon", ["patreon.com"]),
         ("workday", ["workday.com", "myworkday.com"]),
@@ -210,6 +215,14 @@ struct RulesEngine {
         if !isPersonal && !isHideMyEmail && isAllowlisted(domain) {
             return .keep
         }
+        // Hide My Email relay addresses encode the original sender:
+        // service_at_paypal_com_<hash>@icloud.com. Decoding restores
+        // allowlist protection for forwarded mail (the Rumble rule
+        // above already ran, so it still wins).
+        if isHideMyEmail, let relay = Self.hideMyEmailRelayDomain(email),
+           isAllowlisted(relay) {
+            return .keep
+        }
 
         let chessTournament = Self.containsPhrase(subject, "chess tournament") ||
             Self.containsPhrase(subject, "torneo de ajedrez")
@@ -273,7 +286,7 @@ struct RulesEngine {
             let brandSquashed = brand.name.filter { $0.isLetter || $0.isNumber }
             let aligned = brand.domains.contains {
                 domain == $0 || domain.hasSuffix("." + $0)
-            } || (!throwaway && Self.hasCountrySuffix(domain) &&
+            } || (!throwaway && Self.isPlausibleCountryDomain(domain, brand: brand.name) &&
                   Self.registrableLabel(domain) == brandSquashed)
             if Self.nameIsEssentiallyBrand(normalizedName, brand: brand.name) {
                 // Aligned through a real brand domain: never touched.
@@ -455,7 +468,14 @@ struct RulesEngine {
     }
 
     static func normalizeWords(_ text: String) -> String {
-        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        // Apostrophes join, never split: "won't" is one word and
+        // must not match the pitch word "won" (My Apple order
+        // won't arrive). Both sides normalize the same way, so
+        // "you've won" still matches itself.
+        let joined = text.lowercased()
+            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: "\u{2019}", with: "")
+        let words = joined.split { !$0.isLetter && !$0.isNumber }
         return words.joined(separator: " ")
     }
 
@@ -469,8 +489,8 @@ struct RulesEngine {
         let suffixes: Set<String> = [
             "support", "alerts", "alert", "security", "rewards", "reward",
             "team", "inc", "canada", "protection", "services", "service",
-            "official", "account", "accounts", "billing", "care",
-            "notifications", "notification", "news", "store"
+            "official", "account", "accounts", "billing",
+            "notifications", "notification", "store"
         ]
         let nameWords = normalizedName.split(separator: " ").map(String.init)
         let brandWordList = brandWords.split(separator: " ").map(String.init)
@@ -491,7 +511,8 @@ struct RulesEngine {
         "alert", "alerts", "noreply", "no-reply", "donotreply",
         "booking", "reservation", "confirmation", "reference", "ref",
         "help", "info", "user", "mail", "shop",
-        "inv", "pay", "otp", "auth", "msg"
+        "inv", "pay", "otp", "auth", "msg",
+        "sms", "txn", "svc", "crm", "pkg"
     ]
 
     /// Random-string local parts like "xyz.32.125901" or "lPVKfYLf".
@@ -544,13 +565,25 @@ struct RulesEngine {
             // case.0012345 style single transactional group is handled
             // in looksRandom; two numeric groups is the scam pattern,
             // unless a transactional word leads (ticket.12.3456).
-            let lead = value.prefix { $0.isLetter || $0 == "-" }
+            // Lead words across separators: no_reply.12.3456,
+            // no.reply.12.3456 and do_not_reply.12.3456 are
+            // transactional, xyz.32.125901 is not.
+            let lead = value.prefix { !$0.isNumber }
                 .filter { $0.isLetter }
-            if !transactionalPrefixes.contains(String(lead)) { return true }
+            let transactional = transactionalPrefixes.contains {
+                $0.filter { $0.isLetter } == lead
+            }
+            if !transactional { return true }
             return false
         }
         // Mc/Mac surnames (McFlynn, McGlynn, McBryde) are names.
         if local.hasPrefix("Mc") || local.hasPrefix("Mac") { return false }
+        // Acronym plus word (CBCNews, BBCNewsAlerts) is a newsroom
+        // mailbox, not mixed-case gibberish.
+        if local.range(of: #"^[A-Z]{2,}[A-Z][a-z]+([A-Z][a-z]+)*$"#,
+                       options: .regularExpression) != nil {
+            return false
+        }
         let letters = value.filter { $0.isLetter }
         let hasUpper = local.contains { $0.isUppercase }
         let hasLower = local.contains { $0.isLowercase }
@@ -609,7 +642,7 @@ struct RulesEngine {
         // generic (.io, .co, .me, .tv, .ai) are registrable by
         // anyone and prove nothing.
         let countryTLDs: Set<String> = [
-            "ca", "uk", "au", "nz", "jp", "de", "fr", "es", "it",
+            "ca", "us", "uk", "au", "nz", "jp", "de", "fr", "es", "it",
             "br", "mx", "in", "sg", "hk", "za", "ar", "tr", "cn",
             "tw", "kr", "il", "th", "ie", "ch", "at", "be", "nl",
             "se", "no", "dk", "fi", "pl", "pt", "gr", "cz", "hu",
@@ -617,6 +650,55 @@ struct RulesEngine {
             "pa", "cr", "sv", "hn", "ni", "bo"
         ]
         return countryTLDs.contains(tld)
+    }
+
+    /// Country code of a domain suffix: "uk" for amazon.co.uk,
+    /// "tr" for amazon.com.tr, "ca" for wealthsimple.ca.
+    static func countrySuffixCode(_ domain: String) -> String? {
+        guard hasCountrySuffix(domain) else { return nil }
+        return domain.split(separator: ".").last.map(String.init)
+    }
+
+    /// Brand label on a country TLD only aligns when that country
+    /// is plausible for the brand: Canadian banks align on .ca, not
+    /// .co.uk (cibc.co.uk is not CIBC). Global brands align on the
+    /// major country suffixes (amazon.com.tr, paypal.de).
+    static func isPlausibleCountryDomain(_ domain: String, brand: String) -> Bool {
+        guard let code = countrySuffixCode(domain) else { return false }
+        let canadian: Set<String> = [
+            "sobeys", "caa", "sun life", "td bank", "cibc",
+            "scotiabank", "rbc", "bmo", "canada post", "cra",
+            "canada revenue agency", "revenue agency", "interac",
+            "aeroplan", "air canada", "koho", "pc financial",
+            "wealthsimple"
+        ]
+        if canadian.contains(brand) {
+            return code == "ca" || code == "us"
+        }
+        let global: Set<String> = [
+            "ca", "us", "uk", "au", "nz", "jp", "de", "fr", "es",
+            "it", "br", "mx", "in", "sg", "hk", "za", "ar", "tr",
+            "cn", "tw", "kr", "il", "th", "ie", "ch", "at", "be",
+            "nl", "se", "no", "dk", "fi", "pl", "pt"
+        ]
+        return global.contains(code)
+    }
+
+    /// Decodes a Hide My Email relay local part:
+    /// service_at_paypal_com_<hash>@icloud.com -> paypal.com.
+    /// Returns nil when the address is not relay-shaped.
+    static func hideMyEmailRelayDomain(_ email: String) -> String? {
+        let local = localPart(of: email).lowercased()
+        guard let range = local.range(of: "_at_") else { return nil }
+        let rest = String(local[range.upperBound...])
+        let parts = rest.split(separator: "_").map(String.init)
+        // Domain labels plus a trailing hash segment.
+        guard parts.count >= 3 else { return nil }
+        let domainParts = Array(parts.dropLast())
+        guard domainParts.allSatisfy({ part in
+            !part.isEmpty && part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+        }) else { return nil }
+        return domainParts.joined(separator: ".")
     }
 
     /// Gibberish registrable label, e.g. bkxncrshz.us. "y" counts as a
@@ -685,50 +767,60 @@ struct RulesEngine {
                 domain == $0 || domain.hasSuffix("." + $0)
             }
             if aligned { continue }
-            // Registrable label exactly the brand on a normal TLD is
-            // the brand's own country domain (wealthsimple.ca,
-            // amazon.co.jp), never look-alike. On a throwaway TLD
-            // (paypal.xyz) it is a scam registration.
+            // Registrable label exactly the brand on a plausible
+            // country TLD is the brand's own country domain
+            // (wealthsimple.ca, amazon.co.jp), never look-alike. On
+            // a throwaway or generic TLD (paypal.xyz, paypal.io) it
+            // is a scam registration. On an implausible country TLD
+            // (cibc.co.uk) it is neither aligned nor look-alike:
+            // impersonation/category rules judge it, so benign mail
+            // is borderline at most.
             let throwaway = throwawayTLDs.contains { domain.hasSuffix($0) }
-            if registrable == brandSquashed && !throwaway &&
-                hasCountrySuffix(domain) { continue }
-            // Hyphenated segment exactly a common-word brand
-            // (red-apple.ca, economic-outlook.ca,
-            // norton-healthcare.org, my-workday.com) is a real
-            // business name unless a scam-intent companion segment
-            // is present (apple-verify-login, secure-paypal).
-            let commonWordBrands: Set<String> = [
-                "apple", "outlook", "norton", "amazon", "workday",
-                "kraken", "twitch"
-            ]
-            let scamCompanions: Set<String> = [
-                "verify", "login", "secure", "support", "account",
-                "billing", "alert", "update", "service", "help",
-                "pay", "auth", "recover"
-            ]
-            for segment in registrableSegments {
-                let clean = segment.filter { $0.isLetter || $0.isNumber }
-                guard clean == brandSquashed else { continue }
-                if segment == registrable {
-                    // Whole registrable label is the brand: country
-                    // domains already continued above, so this is a
-                    // generic/throwaway registration (paypal.io).
-                    return true
-                }
-                if commonWordBrands.contains(brandSquashed) {
-                    let companions = registrableSegments.filter {
-                        $0.filter { $0.isLetter || $0.isNumber } != brandSquashed
-                    }
-                    if companions.contains(where: { scamCompanions.contains($0) }) {
-                        return true
-                    }
+            if registrable == brandSquashed && !throwaway {
+                if isPlausibleCountryDomain(domain, brand: brand.name) {
                     continue
                 }
-                return true
+                if hasCountrySuffix(domain) { continue }
+            }
+            // Hyphenated brand segment (red-apple.ca,
+            // economic-outlook.ca, norton-healthcare.org,
+            // my-workday.com, mcafee-law.com, koho-sushi.ca) and
+            // hyphen-split labels (star-link.com, work-day.com,
+            // out-look.ca) are real business names unless a
+            // scam-intent companion segment is present
+            // (apple-verify-login, secure-paypal).
+            let scamCompanions: Set<String> = [
+                "verify", "login", "secure", "support", "account",
+                "billing", "alert", "alerts", "update", "service",
+                "help", "pay", "auth", "recover", "protection",
+                "renewal", "refund", "claim", "prize", "rewards",
+                "gift"
+            ]
+            let companions = registrableSegments.dropFirst().filter {
+                $0.filter { $0.isLetter || $0.isNumber } != brandSquashed
+            }
+            let hasScamCompanion = companions.contains {
+                scamCompanions.contains($0)
             }
             for segment in registrableSegments {
                 let clean = segment.filter { $0.isLetter || $0.isNumber }
-                guard clean.count >= 5,
+                guard clean == brandSquashed else { continue }
+                if segment == registrable && !registrable.contains("-") {
+                    // Whole registrable label is the brand: plausible
+                    // country domains already continued above, so
+                    // this is a generic/throwaway registration.
+                    return true
+                }
+                if hasScamCompanion { return true }
+                continue
+            }
+            for segment in registrableSegments {
+                let clean = segment.filter { $0.isLetter || $0.isNumber }
+                // 4-letter brands get digit-substitution typosquats
+                // too (c1bc, k0ho); other edits still need 5+.
+                let digitTyposquat = clean.count == 4 &&
+                    clean.contains(where: { $0.isNumber })
+                guard clean.count >= 5 || digitTyposquat,
                       !dictionaryWords.contains(clean)
                 else { continue }
                 if isTyposquatEdit(clean, brandSquashed) { return true }
