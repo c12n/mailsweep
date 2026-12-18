@@ -781,6 +781,34 @@ enum RulesSelfTest {
              subject: "Verify your account", expectTrash: true),
         Case(name: "Spinrise", email: "promo@lemonriver.xyz",
              subject: "Free spins waiting: claim your casino bonus", expectTrash: true),
+        // Round 9 review (ChatGPT): a generic OTP phrase plus a
+        // mixed-case gibberish local part is real sign-in mail
+        // shape, and a lone account threat from an ordinary hard
+        // throwaway sender is borderline, not trash.
+        Case(name: "Sign-in", email: "lPVKfYLf@somecompany.example.com",
+             subject: "Your verification code is 123456", expectTrash: false),
+        Case(name: "Sign-in", email: "xQzWkRtY@somecompany.example.ca",
+             subject: "Your one-time password is 123456", expectTrash: false),
+        Case(name: "Support", email: "support@somebusiness.ink",
+             subject: "Account locked", expectTrash: false),
+        Case(name: "Support", email: "hello@somebusiness.cfd",
+             subject: "Account suspended", expectTrash: false),
+        Case(name: "Cloud", email: "alert@somebusiness.sbs",
+             subject: "Storage blocked", expectTrash: false),
+        // Clear OTP and hard-TLD scams still trash: impersonation,
+        // look-alike domain, fabricated sender on a hard TLD, and
+        // the known multi-signal campaigns.
+        Case(name: "PayPal", email: "lPVKfYLf@somecompany.example.com",
+             subject: "Your verification code is 123456", expectTrash: true),
+        Case(name: "Sign-in", email: "lPVKfYLf@paypa1.com",
+             subject: "Your verification code is 123456", expectTrash: true),
+        Case(name: "Sign-in", email: "lPVKfYLf@zenithdesk.sbs",
+             subject: "Your verification code is 123456", expectTrash: true),
+        Case(name: "Cloud Support", email: "alert@zenithdesk.sbs",
+             subject: "Storage blocked: payment failed, photos will be deleted",
+             expectTrash: true),
+        Case(name: "Riviera Spin", email: "offers@mintpigeon.ink",
+             subject: "Your $500 welcome offer is waiting", expectTrash: true),
     ]
 
     /// Returns failure descriptions; empty means all passed.

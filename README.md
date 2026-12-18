@@ -14,10 +14,10 @@
 </p>
 
 <p align="center">
-  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.8</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
+  📥 <a href="https://github.com/c12n/mailsweep/releases/latest"><b>Download v1.0.9</b></a> · 🐛 <a href="https://github.com/c12n/mailsweep/issues"><b>Report an issue</b></a>
 </p>
 
-`v1.0.8` · Eighth round of safety hardening after multi-model code review: exact-address allowlist entries now win on every domain, with a Never trash this sender button in the results list; regional brand stores (amazon.ae, amazon.sa, amazon.eg) and SaaS tenant hosts (freshdesk.com) are protected; brand-exact generic domains (paypal.io, paypal.us) need a scam phrase before trashing; surname and service domains (appel-law.com, norton-service.ca) are kept; classification runs off the main thread. The 276-case false-positive test suite passes in the simulator on iOS 27.
+`v1.0.9` · Ninth round of safety hardening after multi-model code review: a generic one-time-password phrase from a random-looking automated sender is no longer trashed without independent evidence (impersonation, look-alike domain, or fabricated sender on a hard throwaway domain), and a lone account-locked threat from an ordinary .ink/.cfd/.sbs sender is borderline instead of trash, while the known multi-signal storage and casino campaigns still trash. Saving client IDs now reports Keychain failures instead of claiming success. The 286-case false-positive test suite passes in the simulator on iOS 27.
 
 ---
 
@@ -38,7 +38,7 @@
 
 **Sideload**
 
-1. Download `MailSweep-1.0.8.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
+1. Download `MailSweep-1.0.9.ipa` from the [latest release](https://github.com/c12n/mailsweep/releases/latest).
 2. Install it with Feather, AltStore, SideStore, Sideloadly, or your preferred sideloading tool.
 3. Updates are new IPAs from the same releases page; installing one over the old keeps your accounts and settings.
 

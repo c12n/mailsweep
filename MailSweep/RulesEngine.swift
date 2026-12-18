@@ -332,18 +332,42 @@ struct RulesEngine: Sendable {
         //    a real .xyz business saying "payment failed" is kept.
         let hits = Self.categoryHits(name: name, subject: subject)
         if let first = hits.first {
+            let hardThrowaway = [".sbs", ".ink", ".web.id", ".my.id", ".cfd"]
+                .contains { domain.hasSuffix($0) }
+            // A generic OTP phrase on its own is what real sign-in
+            // mail looks like. A mixed-case or otherwise random
+            // looking local part (automated senders use those too)
+            // is not enough to trash it: that needs independent
+            // evidence, meaning brand impersonation, a look-alike
+            // domain, or a fabricated sender on a hard throwaway
+            // domain. Anything less is borderline.
+            let otpOnlyGeneric = hits.allSatisfy {
+                !$0.strong && $0.category == "Fake verification code"
+            }
+            if otpOnlyGeneric && impersonation == nil && !lookalike &&
+                brandMention == nil &&
+                !(hardThrowaway && randomSignal) {
+                return .borderline(
+                    reason: "Possible fake verification code from an unknown sender")
+            }
             if fabricatedSender {
                 return .trash(category: first.category, reason: first.reason)
             }
             // Throwaway plus a strong phrase trashes only with
             // impersonation, or when the strong phrase is
             // scam-specific (casino, kit, pharma). A lone account
-            // threat ("Account locked") from a real .xyz business
-            // (mirror.xyz) is borderline: real services send those.
-            let hardThrowaway = [".sbs", ".ink", ".web.id", ".my.id", ".cfd"]
-                .contains { domain.hasSuffix($0) }
-            if throwaway && (impersonation != nil || hardThrowaway &&
-                             hits.contains(where: { $0.strong }) ||
+            // threat ("Account locked") from a real business is
+            // borderline on soft AND hard throwaway TLDs alike
+            // (mirror.xyz, an ordinary .ink or .cfd sender): real
+            // services send those. The known hard-TLD campaigns
+            // carry a second signal (storage blocked plus payment
+            // failed plus photos deleted, a casino brand plus a
+            // welcome offer, impersonation), so they still trash.
+            let loneAccountThreat = hits.count == 1 && hits[0].strong &&
+                hits[0].category == "Fake account threat"
+            if throwaway && (impersonation != nil ||
+                             (hardThrowaway && !loneAccountThreat &&
+                              hits.contains(where: { $0.strong })) ||
                              hits.contains(where: {
                                  $0.strong &&
                                  $0.category != "Fake account threat"

@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var googleClientID = Keychain.get(Keychain.googleClientID) ?? ""
     @State private var microsoftClientID = Keychain.get(Keychain.microsoftClientID) ?? ""
     @State private var savedNote: String?
+    @State private var savedNoteIsError = false
 
     var body: some View {
         NavigationStack {
@@ -188,17 +189,28 @@ struct SettingsView: View {
             Button {
                 let google = googleClientID.trimmingCharacters(in: .whitespacesAndNewlines)
                 let microsoft = microsoftClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+                var failures: [String] = []
                 if google.isEmpty {
                     Keychain.delete(Keychain.googleClientID)
-                } else {
-                    Keychain.set(google, for: Keychain.googleClientID)
+                } else if !Keychain.set(google, for: Keychain.googleClientID) {
+                    failures.append("Google")
                 }
                 if microsoft.isEmpty {
                     Keychain.delete(Keychain.microsoftClientID)
-                } else {
-                    Keychain.set(microsoft, for: Keychain.microsoftClientID)
+                } else if !Keychain.set(microsoft,
+                                         for: Keychain.microsoftClientID) {
+                    failures.append("Microsoft")
                 }
-                savedNote = "Saved. You can sign in from Add Account now."
+                if failures.isEmpty {
+                    savedNoteIsError = false
+                    savedNote = "Saved. You can sign in from Add Account now."
+                } else {
+                    savedNoteIsError = true
+                    savedNote = "Could not save the " +
+                        failures.joined(separator: " and ") +
+                        " client ID to the Keychain. It was not saved; " +
+                        "unlock the device and try again."
+                }
             } label: {
                 Text("Save client IDs")
                     .font(.headline)
@@ -213,7 +225,7 @@ struct SettingsView: View {
             if let savedNote = savedNote {
                 Text(savedNote)
                     .font(.caption)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(savedNoteIsError ? .red : .green)
             }
             Text("Prefer not to do this at all? Gmail and iCloud also connect " +
                  "with an app password from the Add Account screen, no " +
@@ -229,7 +241,7 @@ struct SettingsView: View {
     private var aboutCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("About", icon: "info.circle.fill")
-            Text("MailSweep 1.0.8 | Copyright (c) 2026 c12n Apps")
+            Text("MailSweep 1.0.9 | Copyright (c) 2026 c12n Apps")
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.8))
             Text("Cleaning runs entirely on this iPhone. Passwords are never " +
